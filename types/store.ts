@@ -12,6 +12,7 @@ export interface StoreCategory {
   badgeIcon: string;
   badgeTone: CategoryBadgeTone;
   searchKeywords: string[];
+  isAvailable?: boolean;
 }
 
 export interface SidebarNavItem {

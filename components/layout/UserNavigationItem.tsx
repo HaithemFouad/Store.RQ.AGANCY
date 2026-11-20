@@ -14,7 +14,11 @@ export function UserNavigationItem({
   onSelectItem,
 }: UserNavigationItemProps) {
   const pathname = usePathname();
-  const isActive = Boolean(item.isActive) || (!item.isExternal && pathname === item.href);
+  const isChargeDepositSubRoute =
+    item.href === "/charge" && pathname?.startsWith("/wallet/deposit");
+  const isActive =
+    Boolean(item.isActive) ||
+    (!item.isExternal && (pathname === item.href || isChargeDepositSubRoute));
 
   const itemClasses = isActive
     ? "flex items-center justify-between gap-space-sm px-space-md py-space-sm rounded-xl bg-primary-container text-on-primary-container font-label-lg text-label-lg font-bold shadow-[0_0_16px_rgba(255,196,0,0.3)] transition-all"

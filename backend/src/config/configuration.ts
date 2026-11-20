@@ -1,0 +1,47 @@
+export default () => ({
+  nodeEnv: process.env.NODE_ENV || 'development',
+  port: parseInt(process.env.PORT || '4000', 10),
+  mongodbUri:
+    process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/rokon_rawqan_store',
+  corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:3000')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean),
+  cookies: {
+    domain: process.env.COOKIE_DOMAIN?.trim() || undefined,
+    secure:
+      process.env.COOKIE_SECURE === 'true' ||
+      process.env.NODE_ENV === 'production',
+    sameSite:
+      (process.env.COOKIE_SAME_SITE as 'lax' | 'strict' | 'none') || 'lax',
+  },
+  jwt: {
+    accessSecret: process.env.JWT_ACCESS_SECRET || '',
+    accessTokenTtlSeconds: parseInt(
+      process.env.ACCESS_TOKEN_TTL_SECONDS || '900',
+      10,
+    ),
+    refreshTokenTtlDays: parseInt(
+      process.env.REFRESH_TOKEN_TTL_DAYS || '7',
+      10,
+    ),
+    refreshTokenShortTtlHours: parseInt(
+      process.env.REFRESH_TOKEN_SHORT_TTL_HOURS || '12',
+      10,
+    ),
+  },
+  throttle: {
+    ttlSeconds: parseInt(process.env.THROTTLE_TTL_SECONDS || '60', 10),
+    limit: parseInt(process.env.THROTTLE_LIMIT || '60', 10),
+  },
+  security: {
+    loginMaxFailedAttempts: parseInt(
+      process.env.LOGIN_MAX_FAILED_ATTEMPTS || '5',
+      10,
+    ),
+    loginLockoutMinutes: parseInt(
+      process.env.LOGIN_LOCKOUT_MINUTES || '15',
+      10,
+    ),
+  },
+});

@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { UserPageLayout } from "@/components/layout/UserPageLayout";
 import { USER_ROUTES } from "@/data/user-data";
+import { isStoreProductAvailable } from "@/lib/mock/admin-store";
 
 type TelecomFilter =
   | "all"
@@ -197,6 +198,18 @@ const QUICK_AMOUNTS = [10, 15, 20, 25, 30, 50, 100, 200];
 export default function TelecomDataPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [activeFilter, setActiveFilter] = useState<TelecomFilter>("all");
+  const [catalogTick, setCatalogTick] = useState(0);
+
+  useEffect(() => {
+    const sync = () => setCatalogTick((v) => v + 1);
+    sync();
+    window.addEventListener("rokn-store-catalog-updated", sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("rokn-store-catalog-updated", sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
 
   // Modal State
   const [selectedService, setSelectedService] =
@@ -228,6 +241,9 @@ export default function TelecomDataPage() {
   const isPhoneValid = /^01[0125][0-9]{8}$/.test(phoneNumber.trim());
 
   const openModal = (service: TelecomServiceCard) => {
+    if (!isStoreProductAvailable(service.id, "telecom-data")) {
+      return;
+    }
     setSelectedService(service);
     setPhoneNumber("");
     setPhoneError(null);
@@ -464,10 +480,19 @@ export default function TelecomDataPage() {
                     ? "bg-surface-container-highest text-secondary font-semibold"
                     : "bg-surface-container-highest text-primary font-semibold";
 
+            const isAvailable =
+              catalogTick > 0
+                ? isStoreProductAvailable(srv.id, "telecom-data")
+                : true;
+
             return (
               <div
                 key={srv.id}
-                className="group flex flex-col justify-between bg-surface-container rounded-2xl p-space-md shadow-lg hover:-translate-y-1 transition-all duration-300 relative overflow-hidden border border-secondary-container/25"
+                className={`group flex flex-col justify-between bg-surface-container rounded-2xl p-space-md shadow-lg transition-all duration-300 relative overflow-hidden border border-secondary-container/25 ${
+                  isAvailable
+                    ? "hover:-translate-y-1"
+                    : "opacity-70 grayscale-[35%]"
+                }`}
               >
                 <div
                   className="absolute top-0 right-0 left-0 h-1"
@@ -476,11 +501,20 @@ export default function TelecomDataPage() {
 
                 <div className="flex flex-col gap-space-sm">
                   <div className="flex items-center justify-between gap-1 flex-wrap">
-                    <span
-                      className={`px-2 py-0.5 rounded-full font-label-sm text-label-sm ${leftBadgeStyle}`}
-                    >
-                      {srv.topLeftBadge}
-                    </span>
+                    {isAvailable ? (
+                      <span
+                        className={`px-2 py-0.5 rounded-full font-label-sm text-label-sm ${leftBadgeStyle}`}
+                      >
+                        {srv.topLeftBadge}
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-full font-label-sm text-label-sm font-bold bg-error-container text-on-error-container flex items-center gap-1">
+                        <span className="material-symbols-outlined text-[12px]">
+                          block
+                        </span>
+                        <span>غير متاح</span>
+                      </span>
+                    )}
                     <span className="px-2 py-0.5 rounded-md bg-surface-container-highest text-on-surface-variant font-label-sm text-label-sm">
                       {srv.topRightBadge}
                     </span>
@@ -527,13 +561,18 @@ export default function TelecomDataPage() {
 
                 <button
                   type="button"
+                  disabled={!isAvailable}
                   onClick={() => openModal(srv)}
-                  className="w-full mt-space-md py-2.5 px-space-md rounded-xl bg-primary-container hover:bg-primary-fixed-dim text-on-primary-container font-label-lg text-label-lg font-bold flex items-center justify-center gap-1.5 transition-all shadow-[0_0_14px_rgba(255,196,0,0.2)] cursor-pointer"
+                  className={`w-full mt-space-md py-2.5 px-space-md rounded-xl font-label-lg text-label-lg font-bold flex items-center justify-center gap-1.5 transition-all ${
+                    !isAvailable
+                      ? "bg-surface-container-highest text-on-surface-variant cursor-not-allowed opacity-80"
+                      : "bg-primary-container hover:bg-primary-fixed-dim text-on-primary-container shadow-[0_0_14px_rgba(255,196,0,0.2)] cursor-pointer"
+                  }`}
                 >
                   <span className="material-symbols-outlined text-[18px]">
-                    bolt
+                    {isAvailable ? "bolt" : "block"}
                   </span>
-                  <span>اشحن الآن ⚡</span>
+                  <span>{isAvailable ? "اشحن الآن ⚡" : "غير متاح"}</span>
                 </button>
               </div>
             );

@@ -20,11 +20,13 @@ export function CategoryCard({
   onSelectCategory,
 }: CategoryCardProps) {
   const badgeTextClass = BADGE_TONE_CLASSES[category.badgeTone];
+  const isAvailable = category.isAvailable !== false;
 
   return (
     <div
       role="button"
-      tabIndex={0}
+      tabIndex={isAvailable ? 0 : -1}
+      aria-disabled={!isAvailable}
       onClick={() => onSelectCategory(category)}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -32,7 +34,11 @@ export function CategoryCard({
           onSelectCategory(category);
         }
       }}
-      className="group flex flex-col rounded-2xl bg-surface-container-high/80 hover:bg-surface-container-high overflow-hidden shadow-[0_8px_24px_-4px_rgba(10,6,25,0.6)] hover:shadow-[0_12px_32px_rgba(255,196,0,0.18)] transition-all duration-300 transform hover:-translate-y-1.5 cursor-pointer relative text-right focus:outline-none focus:ring-2 focus:ring-primary-container"
+      className={`group flex flex-col rounded-2xl overflow-hidden shadow-[0_8px_24px_-4px_rgba(10,6,25,0.6)] transition-all duration-300 relative text-right focus:outline-none focus:ring-2 focus:ring-primary-container ${
+        isAvailable
+          ? "bg-surface-container-high/80 hover:bg-surface-container-high hover:shadow-[0_12px_32px_rgba(255,196,0,0.18)] transform hover:-translate-y-1.5 cursor-pointer"
+          : "bg-surface-container-low/70 opacity-70 grayscale-[35%] cursor-not-allowed border border-surface-container-highest/40"
+      }`}
     >
       <div className="relative w-full aspect-square overflow-hidden bg-surface-container-lowest">
         <Image
@@ -40,25 +46,40 @@ export function CategoryCard({
           alt={category.title}
           fill
           sizes="(max-width: 768px) 50vw, (max-width: 1024px) 33vw, 280px"
-          className="object-cover group-hover:scale-105 transition-transform duration-500"
+          className={`object-cover transition-transform duration-500 ${
+            isAvailable ? "group-hover:scale-105" : ""
+          }`}
         />
         <div className="absolute inset-0 bg-gradient-to-t from-surface-container-high via-transparent to-transparent opacity-80" />
-        <span
-          className={`absolute top-3 right-3 px-2 py-0.5 rounded-md bg-surface-container-highest/80 backdrop-blur-md ${badgeTextClass} font-label-sm text-label-sm font-bold flex items-center gap-1`}
-        >
-          <span className="material-symbols-outlined text-[12px]">
-            {category.badgeIcon}
+        {isAvailable ? (
+          <span
+            className={`absolute top-3 right-3 px-2 py-0.5 rounded-md bg-surface-container-highest/80 backdrop-blur-md ${badgeTextClass} font-label-sm text-label-sm font-bold flex items-center gap-1`}
+          >
+            <span className="material-symbols-outlined text-[12px]">
+              {category.badgeIcon}
+            </span>
+            <span>{category.badgeText}</span>
           </span>
-          <span>{category.badgeText}</span>
-        </span>
+        ) : (
+          <span className="absolute top-3 right-3 px-2.5 py-1 rounded-md bg-error-container/90 backdrop-blur-md text-on-error-container font-label-sm text-label-sm font-bold flex items-center gap-1 shadow-md">
+            <span className="material-symbols-outlined text-[13px]">block</span>
+            <span>غير متاح</span>
+          </span>
+        )}
       </div>
 
       <div className="p-space-md flex flex-col items-center justify-center text-center">
-        <h3 className="font-headline-md text-headline-md text-on-surface group-hover:text-primary-container transition-colors">
+        <h3
+          className={`font-headline-md text-headline-md transition-colors ${
+            isAvailable
+              ? "text-on-surface group-hover:text-primary-container"
+              : "text-on-surface-variant"
+          }`}
+        >
           {category.title}
         </h3>
         <p className="font-body-md text-body-md text-on-surface-variant mt-1 line-clamp-1">
-          {category.description}
+          {isAvailable ? category.description : "هذا القسم غير متاح حالياً"}
         </p>
       </div>
     </div>

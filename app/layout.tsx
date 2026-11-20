@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import { Alexandria } from "next/font/google";
 import { RegistrationProvider } from "@/components/auth/RegistrationContext";
 import { StoreLoadingScreen } from "@/components/layout/StoreLoadingScreen";
@@ -39,7 +40,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       </head>
       <body className="bg-surface font-body-md text-body-md text-on-surface antialiased min-h-screen">
         <RegistrationProvider>
-          <StoreLoadingScreen />
+          <Suspense fallback={null}>
+            <StoreLoadingScreen />
+          </Suspense>
           {children}
         </RegistrationProvider>
       </body>

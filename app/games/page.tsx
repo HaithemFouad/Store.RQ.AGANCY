@@ -3,9 +3,10 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { UserPageLayout } from "@/components/layout/UserPageLayout";
 import { USER_ROUTES } from "@/data/user-data";
+import { isStoreProductAvailable } from "@/lib/mock/admin-store";
 
 type GameCategoryFilter =
   | "all"
@@ -238,6 +239,18 @@ export default function GamesCatalogPage() {
   const [isPlayerVerified, setIsPlayerVerified] = useState(false);
   const [isLiked, setIsLiked] = useState(true);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [catalogTick, setCatalogTick] = useState(0);
+
+  useEffect(() => {
+    const sync = () => setCatalogTick((v) => v + 1);
+    sync();
+    window.addEventListener("rokn-store-catalog-updated", sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("rokn-store-catalog-updated", sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
 
   const filteredGames = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -261,6 +274,10 @@ export default function GamesCatalogPage() {
   };
 
   const handleCardAction = (game: GameItem) => {
+    if (!isStoreProductAvailable(game.id, "games")) {
+      showToast("هذا المنتج غير متاح حالياً.");
+      return;
+    }
     if (game.href) {
       router.push(game.href);
       return;
@@ -492,12 +509,21 @@ export default function GamesCatalogPage() {
                       ? "bg-tertiary-container text-on-tertiary-container"
                       : "bg-surface-container-highest text-on-surface";
 
+            const isAvailable =
+              catalogTick > 0
+                ? isStoreProductAvailable(game.id, "games")
+                : true;
+
             return (
               <div
                 key={game.id}
-                className="group relative bg-surface-container rounded-2xl overflow-hidden flex flex-col justify-between shadow-xl hover:-translate-y-1.5 transition-all duration-300 border border-secondary-container/25"
+                className={`group relative bg-surface-container rounded-2xl overflow-hidden flex flex-col justify-between shadow-xl transition-all duration-300 border border-secondary-container/25 ${
+                  isAvailable
+                    ? "hover:-translate-y-1.5"
+                    : "opacity-70 grayscale-[35%]"
+                }`}
               >
-                {game.isFeatured && (
+                {game.isFeatured && isAvailable && (
                   <div className="absolute inset-0 bg-primary-container/5 pointer-events-none group-hover:bg-primary-container/10 transition-colors" />
                 )}
 
@@ -508,20 +534,31 @@ export default function GamesCatalogPage() {
                       src={game.imageUrl}
                       alt={game.titleAr}
                       fill
-                      className="object-cover group-hover:scale-105 transition-transform duration-500"
+                      className={`object-cover transition-transform duration-500 ${
+                        isAvailable ? "group-hover:scale-105" : ""
+                      }`}
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-surface-container via-surface-container/40 to-transparent" />
 
                     {/* Top Badge */}
                     <div className="absolute top-2.5 right-2.5 flex flex-col gap-1 items-end">
-                      <span
-                        className={`px-2.5 py-1 rounded-lg font-label-sm text-label-sm font-bold flex items-center gap-1 shadow-md ${topBadgeStyle}`}
-                      >
-                        <span className="material-symbols-outlined text-[14px]">
-                          {game.topBadgeIcon}
+                      {isAvailable ? (
+                        <span
+                          className={`px-2.5 py-1 rounded-lg font-label-sm text-label-sm font-bold flex items-center gap-1 shadow-md ${topBadgeStyle}`}
+                        >
+                          <span className="material-symbols-outlined text-[14px]">
+                            {game.topBadgeIcon}
+                          </span>
+                          <span>{game.topBadgeText}</span>
                         </span>
-                        <span>{game.topBadgeText}</span>
-                      </span>
+                      ) : (
+                        <span className="px-2.5 py-1 rounded-lg font-label-sm text-label-sm font-bold flex items-center gap-1 shadow-md bg-error-container text-on-error-container">
+                          <span className="material-symbols-outlined text-[14px]">
+                            block
+                          </span>
+                          <span>غير متاح</span>
+                        </span>
+                      )}
                     </div>
 
                     {/* Bottom Badge */}
@@ -561,16 +598,27 @@ export default function GamesCatalogPage() {
                 <div className="p-4 pt-0">
                   <button
                     type="button"
+                    disabled={!isAvailable}
                     onClick={() => handleCardAction(game)}
-                    className={`w-full py-2.5 px-4 rounded-xl font-headline-md text-sm md:text-body-lg font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                      game.isFeatured
-                        ? "bg-primary-container text-on-primary-container group-hover:shadow-[0_0_20px_rgba(255,196,0,0.35)]"
-                        : "bg-surface-container-high hover:bg-primary-container text-on-surface hover:text-on-primary-container"
+                    className={`w-full py-2.5 px-4 rounded-xl font-headline-md text-sm md:text-body-lg font-bold flex items-center justify-center gap-2 transition-all ${
+                      !isAvailable
+                        ? "bg-surface-container-highest text-on-surface-variant cursor-not-allowed opacity-80"
+                        : game.isFeatured
+                          ? "bg-primary-container text-on-primary-container group-hover:shadow-[0_0_20px_rgba(255,196,0,0.35)] cursor-pointer"
+                          : "bg-surface-container-high hover:bg-primary-container text-on-surface hover:text-on-primary-container cursor-pointer"
                     }`}
                   >
-                    <span>شحن اللعبة الآن</span>
-                    <span className="material-symbols-outlined text-[18px] group-hover:-translate-x-1 transition-transform">
-                      arrow_back
+                    <span>
+                      {isAvailable ? "شحن اللعبة الآن" : "غير متاح حالياً"}
+                    </span>
+                    <span
+                      className={`material-symbols-outlined text-[18px] ${
+                        isAvailable
+                          ? "group-hover:-translate-x-1 transition-transform"
+                          : ""
+                      }`}
+                    >
+                      {isAvailable ? "arrow_back" : "block"}
                     </span>
                   </button>
                 </div>

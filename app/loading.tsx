@@ -1,5 +1,10 @@
+import { Suspense } from "react";
 import { StoreLoadingScreen } from "@/components/layout/StoreLoadingScreen";
 
 export default function Loading() {
-  return <StoreLoadingScreen isStaticFallback />;
+  return (
+    <Suspense fallback={null}>
+      <StoreLoadingScreen isStaticFallback />
+    </Suspense>
+  );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { BenefitsSection } from "@/components/home/BenefitsSection";
 import { CategoriesSection } from "@/components/home/CategoriesSection";
 import { HeroSection } from "@/components/home/HeroSection";
@@ -13,11 +13,13 @@ import { RegisteredUserSidebar } from "@/components/layout/RegisteredUserSidebar
 import { WhatsAppFloatingButton } from "@/components/layout/WhatsAppFloatingButton";
 import { STORE_CATEGORIES } from "@/data/home-data";
 import { DEMO_USER, USER_ROUTES } from "@/data/user-data";
+import { isStoreSectionAvailable } from "@/lib/mock/admin-store";
 import type { RegisteredNavItem, StoreCategory } from "@/types/store";
 
 export function RegisteredUserHomepageShell() {
   const router = useRouter();
   const [searchQuery, setSearchQuery] = useState("");
+  const [catalogTick, setCatalogTick] = useState(0);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isDesktopSidebarOpen, setIsDesktopSidebarOpen] = useState(true);
   const [selectedCategoryTitle, setSelectedCategoryTitle] = useState<
@@ -28,13 +30,28 @@ export function RegisteredUserHomepageShell() {
     href: string;
   } | null>(null);
 
+  useEffect(() => {
+    const syncCatalog = () => setCatalogTick((v) => v + 1);
+    syncCatalog();
+    window.addEventListener("rokn-store-catalog-updated", syncCatalog);
+    window.addEventListener("storage", syncCatalog);
+    return () => {
+      window.removeEventListener("rokn-store-catalog-updated", syncCatalog);
+      window.removeEventListener("storage", syncCatalog);
+    };
+  }, []);
+
   const filteredCategories = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
+    const enriched = STORE_CATEGORIES.map((cat) => ({
+      ...cat,
+      isAvailable: catalogTick > 0 ? isStoreSectionAvailable(cat.id) : true,
+    }));
     if (!query) {
-      return STORE_CATEGORIES;
+      return enriched;
     }
 
-    return STORE_CATEGORIES.filter((cat) => {
+    return enriched.filter((cat) => {
       const matchesTitle = cat.title.toLowerCase().includes(query);
       const matchesDesc = cat.description.toLowerCase().includes(query);
       const matchesKeywords = cat.searchKeywords.some((kw) =>
@@ -42,9 +59,13 @@ export function RegisteredUserHomepageShell() {
       );
       return matchesTitle || matchesDesc || matchesKeywords;
     });
-  }, [searchQuery]);
+  }, [searchQuery, catalogTick]);
 
   const handleSelectCategory = (category: StoreCategory) => {
+    if (category.isAvailable === false) {
+      setSelectedCategoryTitle(`${category.title} (غير متاح حالياً)`);
+      return;
+    }
     if (category.slug === "app-recharge") {
       router.push("/app-recharge");
       return;

@@ -2,9 +2,10 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { UserPageLayout } from "@/components/layout/UserPageLayout";
 import { USER_ROUTES } from "@/data/user-data";
+import { isStoreProductAvailable } from "@/lib/mock/admin-store";
 
 type AppCategoryFilter = "all" | "audio" | "streaming" | "featured";
 
@@ -474,6 +475,18 @@ export default function AppRechargePage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [activeCategory, setActiveCategory] =
     useState<AppCategoryFilter>("all");
+  const [catalogTick, setCatalogTick] = useState(0);
+
+  useEffect(() => {
+    const sync = () => setCatalogTick((v) => v + 1);
+    sync();
+    window.addEventListener("rokn-store-catalog-updated", sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("rokn-store-catalog-updated", sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
 
   // Multi-server sub-view state (like Screenshot 2: showing P1..P5 for Sahra Chat)
   const [multiServerApp, setMultiServerApp] = useState<RechargeAppItem | null>(
@@ -523,6 +536,9 @@ export default function AppRechargePage() {
 
   // Open either the Multi-Server selector (if `hasMultiServers`) or the Purchase Modal directly!
   const handleAppCardClick = (app: RechargeAppItem) => {
+    if (!isStoreProductAvailable(app.id, "app-recharge")) {
+      return;
+    }
     if (app.hasMultiServers && app.servers && app.servers.length > 0) {
       setMultiServerApp(app);
       setServerSearchQuery("");
@@ -1011,11 +1027,16 @@ export default function AppRechargePage() {
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-space-md lg:gap-gutter-desktop">
             {filteredApps.map((app) => {
               const isFlagship = app.hasMultiServers;
+              const isAvailable =
+                catalogTick > 0
+                  ? isStoreProductAvailable(app.id, "app-recharge")
+                  : true;
               return (
                 <div
                   key={app.id}
                   role="button"
-                  tabIndex={0}
+                  tabIndex={isAvailable ? 0 : -1}
+                  aria-disabled={!isAvailable}
                   onClick={() => handleAppCardClick(app)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
@@ -1023,39 +1044,52 @@ export default function AppRechargePage() {
                       handleAppCardClick(app);
                     }
                   }}
-                  className={`group relative flex flex-col justify-between bg-surface-container-low hover:bg-surface-container rounded-2xl p-space-md transition-all duration-300 hover:-translate-y-1.5 shadow-xl cursor-pointer border ${
-                    isFlagship
-                      ? "border-primary-container/40 hover:shadow-[0_12px_30px_rgba(255,196,0,0.18)]"
-                      : "border-secondary-container/25 hover:shadow-[0_12px_28px_rgba(255,255,255,0.05)]"
+                  className={`group relative flex flex-col justify-between rounded-2xl p-space-md transition-all duration-300 shadow-xl border ${
+                    !isAvailable
+                      ? "bg-surface-container-low/65 opacity-70 grayscale-[35%] cursor-not-allowed border-surface-container-highest/40"
+                      : isFlagship
+                        ? "bg-surface-container-low hover:bg-surface-container hover:-translate-y-1.5 cursor-pointer border-primary-container/40 hover:shadow-[0_12px_30px_rgba(255,196,0,0.18)]"
+                        : "bg-surface-container-low hover:bg-surface-container hover:-translate-y-1.5 cursor-pointer border-secondary-container/25 hover:shadow-[0_12px_28px_rgba(255,255,255,0.05)]"
                   }`}
                 >
                   {/* Top Badges */}
-                  {(app.topBadgeText || app.secondaryBadgeText) && (
+                  {!isAvailable ? (
                     <div className="absolute top-3 left-3 z-10 flex flex-col items-end gap-1">
-                      {app.topBadgeText && (
-                        <span
-                          className={`font-label-sm text-label-sm font-bold px-2 py-0.5 rounded-full shadow-md flex items-center gap-1 ${
-                            app.topBadgeTone === "gold"
-                              ? "bg-primary-container text-on-primary-container"
-                              : app.topBadgeTone === "mint"
-                                ? "bg-surface-container-highest text-tertiary"
-                                : "bg-secondary-container text-on-secondary-container"
-                          }`}
-                        >
-                          {app.topBadgeTone === "mint" && (
-                            <span className="material-symbols-outlined text-[12px]">
-                              flash_on
-                            </span>
-                          )}
-                          <span>{app.topBadgeText}</span>
+                      <span className="bg-error-container text-on-error-container font-label-sm text-label-sm font-bold px-2.5 py-0.5 rounded-full shadow-md flex items-center gap-1">
+                        <span className="material-symbols-outlined text-[12px]">
+                          block
                         </span>
-                      )}
-                      {app.secondaryBadgeText && (
-                        <span className="bg-secondary-container text-on-secondary-container font-label-sm text-label-sm px-2 py-0.5 rounded-full">
-                          {app.secondaryBadgeText}
-                        </span>
-                      )}
+                        <span>غير متاح</span>
+                      </span>
                     </div>
+                  ) : (
+                    (app.topBadgeText || app.secondaryBadgeText) && (
+                      <div className="absolute top-3 left-3 z-10 flex flex-col items-end gap-1">
+                        {app.topBadgeText && (
+                          <span
+                            className={`font-label-sm text-label-sm font-bold px-2 py-0.5 rounded-full shadow-md flex items-center gap-1 ${
+                              app.topBadgeTone === "gold"
+                                ? "bg-primary-container text-on-primary-container"
+                                : app.topBadgeTone === "mint"
+                                  ? "bg-surface-container-highest text-tertiary"
+                                  : "bg-secondary-container text-on-secondary-container"
+                            }`}
+                          >
+                            {app.topBadgeTone === "mint" && (
+                              <span className="material-symbols-outlined text-[12px]">
+                                flash_on
+                              </span>
+                            )}
+                            <span>{app.topBadgeText}</span>
+                          </span>
+                        )}
+                        {app.secondaryBadgeText && (
+                          <span className="bg-secondary-container text-on-secondary-container font-label-sm text-label-sm px-2 py-0.5 rounded-full">
+                            {app.secondaryBadgeText}
+                          </span>
+                        )}
+                      </div>
+                    )
                   )}
 
                   {/* App Icon & Titles */}
@@ -1107,14 +1141,20 @@ export default function AppRechargePage() {
 
                     <div
                       className={`w-full py-2.5 rounded-xl font-label-lg text-label-lg font-bold flex items-center justify-center gap-1 transition-colors ${
-                        isFlagship
-                          ? "bg-primary-container text-on-primary-container group-hover:bg-primary shadow-md"
-                          : "bg-surface-container-high text-on-surface group-hover:bg-primary-container group-hover:text-on-primary-container"
+                        !isAvailable
+                          ? "bg-surface-container-highest text-on-surface-variant opacity-80"
+                          : isFlagship
+                            ? "bg-primary-container text-on-primary-container group-hover:bg-primary shadow-md"
+                            : "bg-surface-container-high text-on-surface group-hover:bg-primary-container group-hover:text-on-primary-container"
                       }`}
                     >
-                      <span>{app.ctaLabel}</span>
+                      <span>{isAvailable ? app.ctaLabel : "غير متاح حالياً"}</span>
                       <span className="material-symbols-outlined text-[16px]">
-                        {isFlagship ? "arrow_forward" : "chevron_left"}
+                        {!isAvailable
+                          ? "block"
+                          : isFlagship
+                            ? "arrow_forward"
+                            : "chevron_left"}
                       </span>
                     </div>
                   </div>

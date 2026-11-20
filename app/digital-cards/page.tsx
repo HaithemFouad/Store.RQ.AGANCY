@@ -2,9 +2,10 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { UserPageLayout } from "@/components/layout/UserPageLayout";
 import { DEMO_USER, USER_ROUTES } from "@/data/user-data";
+import { isStoreProductAvailable } from "@/lib/mock/admin-store";
 
 type DigitalCardCategory =
   | "all"
@@ -795,6 +796,18 @@ export default function DigitalCardsPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [activeCategory, setActiveCategory] =
     useState<DigitalCardCategory>("all");
+  const [catalogTick, setCatalogTick] = useState(0);
+
+  useEffect(() => {
+    const sync = () => setCatalogTick((v) => v + 1);
+    sync();
+    window.addEventListener("rokn-store-catalog-updated", sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("rokn-store-catalog-updated", sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
 
   // Selected Card for Multi-Denomination View (staying on the same page)
   const [selectedProduct, setSelectedProduct] =
@@ -842,6 +855,9 @@ export default function DigitalCardsPage() {
   }, [selectedProduct, tierFilter, tierSearch]);
 
   const handleOpenProduct = (product: DigitalCardProduct) => {
+    if (!isStoreProductAvailable(product.id, "digital-cards")) {
+      return;
+    }
     setSelectedProduct(product);
     setTierFilter("all");
     setTierSearch("");
@@ -1433,16 +1449,23 @@ export default function DigitalCardsPage() {
                           ? "bg-error-container text-on-error-container"
                           : "bg-surface-container-highest text-on-surface";
 
+                const isAvailable =
+                  catalogTick > 0
+                    ? isStoreProductAvailable(card.id, "digital-cards")
+                    : true;
+
                 return (
                   <div
                     key={card.id}
-                    className={`group flex flex-col justify-between rounded-xl p-space-md shadow-lg hover:-translate-y-1 transition-all relative overflow-hidden border ${
-                      card.isFeatured
-                        ? "bg-surface-container-high border-primary-container/50"
-                        : "bg-surface-container border-secondary-container/25"
+                    className={`group flex flex-col justify-between rounded-xl p-space-md shadow-lg transition-all relative overflow-hidden border ${
+                      !isAvailable
+                        ? "bg-surface-container-low/70 opacity-70 grayscale-[35%] border-surface-container-highest/40"
+                        : card.isFeatured
+                          ? "bg-surface-container-high border-primary-container/50 hover:-translate-y-1"
+                          : "bg-surface-container border-secondary-container/25 hover:-translate-y-1"
                     }`}
                   >
-                    {card.isFeatured && (
+                    {card.isFeatured && isAvailable && (
                       <div className="absolute top-0 right-0 left-0 h-1 bg-primary-container" />
                     )}
 
@@ -1452,7 +1475,9 @@ export default function DigitalCardsPage() {
                           src={card.imageUrl}
                           alt={card.titleDisplay}
                           fill
-                          className="object-cover group-hover:scale-105 transition-transform duration-300"
+                          className={`object-cover transition-transform duration-300 ${
+                            isAvailable ? "group-hover:scale-105" : ""
+                          }`}
                         />
                         <div className="absolute inset-0 bg-gradient-to-t from-surface-container via-transparent to-transparent" />
                         <div className="absolute top-2.5 right-2.5 flex flex-col gap-1 items-end">
@@ -1492,12 +1517,19 @@ export default function DigitalCardsPage() {
 
                       <button
                         type="button"
+                        disabled={!isAvailable}
                         onClick={() => handleOpenProduct(card)}
-                        className="w-full py-2.5 px-3 rounded-lg bg-primary-container text-on-primary-container font-label-lg text-xs md:text-label-lg font-bold flex items-center justify-center gap-1.5 hover:bg-primary transition-colors shadow-md cursor-pointer"
+                        className={`w-full py-2.5 px-3 rounded-lg font-label-lg text-xs md:text-label-lg font-bold flex items-center justify-center gap-1.5 transition-colors shadow-md ${
+                          !isAvailable
+                            ? "bg-surface-container-highest text-on-surface-variant cursor-not-allowed opacity-80"
+                            : "bg-primary-container text-on-primary-container hover:bg-primary cursor-pointer"
+                        }`}
                       >
-                        <span>عرض الفئات والأسعار</span>
+                        <span>
+                          {isAvailable ? "عرض الفئات والأسعار" : "غير متاح"}
+                        </span>
                         <span className="material-symbols-outlined text-[18px]">
-                          arrow_back
+                          {isAvailable ? "arrow_back" : "block"}
                         </span>
                       </button>
                     </div>
