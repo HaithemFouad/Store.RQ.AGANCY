@@ -6,18 +6,18 @@ import { useEffect, useState } from "react";
 import { FieldBuilder } from "@/components/admin/store/FieldBuilder";
 import { PricingEditor } from "@/components/admin/store/PricingEditor";
 import { PurchaseModalPreview } from "@/components/admin/store/PurchaseModalPreview";
-import { fetchAdminProviders } from "@/lib/mock/admin-provider";
+import { fetchAdminCategoriesApi } from "@/lib/api/admin-categories";
+import {
+  AdminProductsApiError,
+  createAdminProductApi,
+  updateAdminProductApi,
+} from "@/lib/api/admin-products";
+import { fetchAdminProvidersApi } from "@/lib/api/admin-providers";
 import type {
   ProviderExternalProduct,
   ServiceProvider,
 } from "@/lib/types/admin-provider";
-import {
-  AVAILABLE_SERVICE_PROVIDERS,
-  containsSensitiveFieldKeyword,
-  createAdminProduct,
-  fetchAdminStoreSections,
-  updateAdminProduct,
-} from "@/lib/mock/admin-store";
+import { containsSensitiveFieldKeyword } from "@/lib/mock/admin-store";
 import type {
   ProductField,
   ProductOpeningType,
@@ -65,6 +65,7 @@ export function ProductForm({
   const [importedBanner, setImportedBanner] = useState<string | null>(null);
   const [sections, setSections] = useState<StoreSection[]>([]);
   const [providers, setProviders] = useState<ServiceProvider[]>([]);
+  const [providersLoading, setProvidersLoading] = useState(true);
   const [selectedSectionId, setSelectedSectionId] = useState(
     initialProduct?.sectionId ?? defaultSectionId ?? ""
   );
@@ -96,8 +97,11 @@ export function ProductForm({
   const [executionMode, setExecutionMode] = useState<"auto" | "manual">(
     initialProduct?.fulfillment === "manual" ? "manual" : "auto"
   );
+  const [selectedProviderId, setSelectedProviderId] = useState(
+    initialProduct?.providerId ?? ""
+  );
   const [selectedProvider, setSelectedProvider] = useState(
-    initialProduct?.providerLabel || AVAILABLE_SERVICE_PROVIDERS[0].name
+    initialProduct?.providerLabel ?? ""
   );
   const [externalProviderId, setExternalProviderId] = useState(
     initialProduct?.externalProviderId ?? ""
@@ -155,15 +159,16 @@ export function ProductForm({
           providerName?: string;
         };
         setName(data.name);
-        setSelectedSectionId(data.suggestedSectionId);
+        setSelectedSectionId(data.suggestedSectionId ?? "");
         setExecutionMode("auto");
         if (data.providerName) setSelectedProvider(data.providerName);
         setExternalProviderId(data.externalId);
         setOpeningType(data.isMultiServer ? "server_first" : "packages_page");
         setPricingType("packages");
+        const baseCost = data.costPrice ?? data.price ?? 0;
         setSinglePrice({
-          costPrice: data.costPrice,
-          sellPrice: Math.ceil(data.costPrice * 1.15),
+          costPrice: baseCost,
+          sellPrice: Math.ceil(baseCost * 1.15),
         });
         if (data.packages && data.packages.length > 0) {
           const mappedPkgs: ProductPackage[] = data.packages.map((p, idx) => ({
@@ -201,78 +206,25 @@ export function ProductForm({
 
   useEffect(() => {
     let active = true;
-    Promise.all([fetchAdminStoreSections(), fetchAdminProviders()]).then(
-      ([list, provs]) => {
+    setProvidersLoading(true);
+    Promise.all([
+      fetchAdminCategoriesApi().catch(() => []),
+      fetchAdminProvidersApi().catch(() => []),
+    ])
+      .then(([list, provs]) => {
         if (!active) return;
         setSections(list);
-        setProviders(provs.filter((p) => p.integrationType === "api"));
-        if (!selectedSectionId && list.length > 0) {
-          setSelectedSectionId(list[0].id);
-        }
-      }
-    );
+        const apiProviders = provs.filter((p) => p.integrationType === "api");
+        setProviders(apiProviders);
+        setSelectedSectionId((prev) => prev || (list[0]?.id ?? ""));
+      })
+      .finally(() => {
+        if (active) setProvidersLoading(false);
+      });
     return () => {
       active = false;
     };
-  }, [selectedSectionId]);
-
-  useEffect(() => {
-    if (mode !== "create" || !prefillFromProvider) return;
-    const raw =
-      typeof window !== "undefined"
-        ? sessionStorage.getItem("rokn_provider_product_prefill")
-        : null;
-    if (!raw) return;
-
-    Promise.resolve().then(() => {
-      try {
-        const data = JSON.parse(raw) as ProviderExternalProduct & {
-          providerName?: string;
-        };
-        setName(data.name);
-        setSelectedSectionId(data.suggestedSectionId);
-        setExecutionMode("auto");
-        if (data.providerName) setSelectedProvider(data.providerName);
-        setExternalProviderId(data.externalId);
-        setOpeningType(data.isMultiServer ? "server_first" : "packages_page");
-        setPricingType("packages");
-        setSinglePrice({
-          costPrice: data.costPrice,
-          sellPrice: Math.ceil(data.costPrice * 1.15),
-        });
-        if (data.packages && data.packages.length > 0) {
-          const mappedPkgs: ProductPackage[] = data.packages.map((p, idx) => ({
-            id: `pkg-imp-${idx + 1}`,
-            name: p.name,
-            amount: p.amount,
-            costPrice: p.costPrice,
-            sellPrice: Math.ceil(p.costPrice * 1.15),
-            fulfillment: "auto",
-            isActive: true,
-            order: idx + 1,
-          }));
-          setPackages(mappedPkgs);
-          if (data.isMultiServer) {
-            setServers([
-              {
-                id: "srv-p1-imp",
-                name: "P1-Auto",
-                deliveryType: "auto",
-                packages: mappedPkgs,
-              },
-            ]);
-            setActiveServerId("srv-p1-imp");
-          }
-        }
-        setImportedBanner(
-          `تم استيراد بيانات "${data.name}" من المزود (${data.providerName ?? "API"}) بتكلفة تبدأ من ${data.costPrice} ج.م. عدّل سعر البيع المناسب وحدد ما إذا كان متعدد السيرفرات قبل الحفظ.`
-        );
-        sessionStorage.removeItem("rokn_provider_product_prefill");
-      } catch {
-        // Ignore malformed prefill payload
-      }
-    });
-  }, [mode, prefillFromProvider]);
+  }, []);
 
   useEffect(() => {
     const handler = (e: BeforeUnloadEvent) => {
@@ -313,6 +265,9 @@ export function ProductForm({
   const validateForm = (): string | null => {
     if (!name.trim()) return "يرجى إدخال اسم المنتج بالعربية.";
     if (!selectedSectionId) return "يرجى تحديد القسم الذي ينتمي إليه المنتج.";
+    if (executionMode === "auto" && !selectedProvider.trim()) {
+      return "يرجى اختيار مزود الخدمة المتاح أو التحويل إلى التنفيذ اليدوي.";
+    }
 
     if (openingType === "server_first") {
       if (servers.length === 0) return "أضف سيرفراً واحداً على الأقل.";
@@ -367,8 +322,14 @@ export function ProductForm({
         logo: logo.trim() || "inventory_2",
         isActive: publishActive,
         openingType,
-        pricingType: openingType === "server_first" ? "packages" : pricingType,
+        pricingType: (openingType === "server_first"
+          ? "packages"
+          : pricingType) as ProductPricingType,
         fulfillment: executionMode,
+        providerId:
+          executionMode === "auto"
+            ? selectedProviderId || undefined
+            : undefined,
         providerLabel:
           executionMode === "auto" ? selectedProvider : "تنفيذ يدوي عبر المشرف",
         externalProviderId:
@@ -387,15 +348,24 @@ export function ProductForm({
         servers: openingType === "server_first" ? servers : undefined,
       };
 
-      // TODO(BACKEND): Backend must snapshot `fields` (labels + values) onto each order on checkout.
       if (mode === "create") {
-        await createAdminProduct(selectedSectionId, payload);
+        await createAdminProductApi(selectedSectionId, payload);
       } else if (initialProduct) {
-        await updateAdminProduct(initialProduct.sectionId, initialProduct.id, payload);
+        await updateAdminProductApi(initialProduct.id, {
+          sectionId: selectedSectionId,
+          ...payload,
+        });
       }
 
       setIsDirty(false);
       router.push(`/admin/store/${selectedSectionId}`);
+    } catch (err) {
+      setFormError(
+        err instanceof AdminProductsApiError
+          ? err.message
+          : "تعذر حفظ بيانات المنتج. يرجى المحاولة مرة أخرى."
+      );
+      window.scrollTo({ top: 0, behavior: "smooth" });
     } finally {
       setSaving(false);
     }
@@ -674,28 +644,43 @@ export function ProductForm({
                   <label className="block text-label-md font-bold text-on-surface mb-1.5">
                     مزود الخدمة المتاح <span className="text-error">*</span>
                   </label>
-                  <select
-                    value={selectedProvider}
-                    onChange={(e) => {
-                      setSelectedProvider(e.target.value);
-                      markDirty();
-                    }}
-                    className="w-full h-11 px-3.5 rounded-xl bg-surface-container text-on-surface border border-surface-container-highest focus:outline-none focus:ring-1 focus:ring-primary-container"
-                  >
-                    {(providers.length > 0
-                      ? providers.map((prov) => ({
-                          id: prov.id,
-                          name: prov.name,
-                          status:
-                            prov.status === "active" ? "متصل" : "يتطلب إعداد",
-                        }))
-                      : AVAILABLE_SERVICE_PROVIDERS
-                    ).map((prov) => (
-                      <option key={prov.id} value={prov.name}>
-                        {prov.name} ({prov.status})
-                      </option>
-                    ))}
-                  </select>
+                  {providersLoading ? (
+                    <div className="h-11 px-3.5 rounded-xl bg-surface-container border border-surface-container-highest flex items-center text-body-sm text-secondary">
+                      جاري تحميل مزودي الخدمة...
+                    </div>
+                  ) : providers.length > 0 ? (
+                    <select
+                      value={selectedProviderId || selectedProvider}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const matched = providers.find(
+                          (p) => p.id === val || p.name === val
+                        );
+                        setSelectedProviderId(matched?.id ?? "");
+                        setSelectedProvider(matched?.name ?? val);
+                        markDirty();
+                      }}
+                      className="w-full h-11 px-3.5 rounded-xl bg-surface-container text-on-surface border border-surface-container-highest focus:outline-none focus:ring-1 focus:ring-primary-container"
+                    >
+                      <option value="">اختر مزود الخدمة...</option>
+                      {providers.map((prov) => (
+                        <option key={prov.id} value={prov.id}>
+                          {prov.name} (
+                          {prov.status === "active" ? "متصل" : "يتطلب إعداد"})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="p-3 rounded-xl bg-surface-container border border-surface-container-highest flex items-center justify-between gap-2 text-body-sm text-secondary">
+                      <span>لا يوجد مزودو خدمة API مضافون حالياً.</span>
+                      <Link
+                        href="/admin/provider"
+                        className="text-primary-container font-bold hover:underline shrink-0"
+                      >
+                        إضافة مزود خدمة
+                      </Link>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="p-3 rounded-xl bg-surface-container border border-surface-container-highest flex items-center gap-2.5 text-body-sm text-secondary">

@@ -1,7 +1,5 @@
-import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { ProductForm } from "@/components/admin/store/ProductForm";
-import { fetchAdminStoreSectionById } from "@/lib/mock/admin-store";
 
 async function NewAdminProductLoader({
   params,
@@ -9,11 +7,7 @@ async function NewAdminProductLoader({
   params: Promise<{ sectionId: string }>;
 }) {
   const { sectionId } = await params;
-  const section = await fetchAdminStoreSectionById(sectionId);
-  if (!section) {
-    notFound();
-  }
-  return <ProductForm mode="create" defaultSectionId={section.id} />;
+  return <ProductForm mode="create" defaultSectionId={sectionId} />;
 }
 
 export default function NewAdminProductPage({

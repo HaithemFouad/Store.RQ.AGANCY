@@ -1,15 +1,16 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import {
-  fetchProviderExternalCatalog,
-  saveAdminProvider,
-} from "@/lib/mock/admin-provider";
+  AdminProvidersApiError,
+  createAdminProviderApi,
+  updateAdminProviderApi,
+  updateAdminProviderCredentialsApi,
+} from "@/lib/api/admin-providers";
 import type {
-  ProviderApiPreset,
+  ProviderAdapterDescriptor,
+  ProviderAdapterType,
   ProviderAuthType,
-  ProviderExternalProduct,
   ProviderIntegrationType,
   ProviderStatus,
   ServiceProvider,
@@ -17,24 +18,25 @@ import type {
 
 interface ProviderFormModalProps {
   provider: ServiceProvider;
+  adapters: ProviderAdapterDescriptor[];
   onCancel: () => void;
   onSaved: (message: string) => Promise<void>;
 }
 
 export function ProviderFormModal({
   provider,
+  adapters,
   onCancel,
   onSaved,
 }: ProviderFormModalProps) {
-  const router = useRouter();
   const [name, setName] = useState(provider.name);
   const [code, setCode] = useState(provider.code);
   const [integrationType, setIntegrationType] =
     useState<ProviderIntegrationType>(provider.integrationType);
-  const [baseUrl, setBaseUrl] = useState(provider.baseUrl);
-  const [apiPreset, setApiPreset] = useState<ProviderApiPreset>(
-    provider.apiPreset
+  const [adapterType, setAdapterType] = useState<ProviderAdapterType>(
+    provider.adapterType ?? "technorex_compatible"
   );
+  const [baseUrl, setBaseUrl] = useState(provider.baseUrl);
   const [authType, setAuthType] = useState<ProviderAuthType>(provider.authType);
   const [authParamName, setAuthParamName] = useState(provider.authParamName);
   const [profileEndpoint, setProfileEndpoint] = useState(
@@ -53,119 +55,38 @@ export function ProviderFormModal({
   const [notes, setNotes] = useState(provider.notes ?? "");
 
   const [apiToken, setApiToken] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [apiSecret, setApiSecret] = useState("");
+  const [webhookSecret, setWebhookSecret] = useState("");
   const [showToken, setShowToken] = useState(false);
   const [showAdvancedPaths, setShowAdvancedPaths] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // External Catalog Fetch State
-  const [fetchingCatalog, setFetchingCatalog] = useState(false);
-  const [externalProducts, setExternalProducts] = useState<
-    ProviderExternalProduct[]
-  >([]);
-  const [activeCategory, setActiveCategory] = useState<string>("الكل");
+  const applyAdapter = (nextAdapterType: ProviderAdapterType) => {
+    setAdapterType(nextAdapterType);
+    const descriptor = adapters.find((a) => a.adapterType === nextAdapterType);
 
-  const categories = useMemo(() => {
-    const unique = Array.from(
-      new Set(externalProducts.map((p) => p.categoryLabel))
-    );
-    return ["الكل", ...unique];
-  }, [externalProducts]);
-
-  const filteredExternal = useMemo(() => {
-    if (activeCategory === "الكل") return externalProducts;
-    return externalProducts.filter((p) => p.categoryLabel === activeCategory);
-  }, [externalProducts, activeCategory]);
-
-  const handleFetchCatalog = async () => {
-    setError(null);
-    setFetchingCatalog(true);
-    try {
-      const items = await fetchProviderExternalCatalog({
-        baseUrl,
-        apiToken,
-        apiPreset,
-        tokenAlreadyConfigured: provider.tokenConfigured,
-      });
-      setExternalProducts(items);
-      setActiveCategory("الكل");
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "تعذر جلب المنتجات من المزود."
-      );
-    } finally {
-      setFetchingCatalog(false);
-    }
-  };
-
-  const handleImportProduct = async (item: ProviderExternalProduct) => {
-    const providerName = name.trim() || "مزود خدمة جديد";
-    const providerCode = code.trim() || "PROVIDER";
-    if (name.trim() && code.trim() && baseUrl.trim()) {
-      await saveAdminProvider({
-        id: provider.id || undefined,
-        name: providerName,
-        code: providerCode,
-        baseUrl,
-        integrationType,
-        apiPreset,
-        authType,
-        authParamName,
-        profileEndpoint,
-        productsEndpoint,
-        orderEndpoint,
-        orderMethod,
-        statusEndpoint,
-        status: "active",
-        description,
-        notes,
-        apiToken: apiToken.trim() || undefined,
-      });
+    if (nextAdapterType === "manual") {
+      setIntegrationType("manual");
+      return;
     }
 
-    if (typeof window !== "undefined") {
-      sessionStorage.setItem(
-        "rokn_provider_product_prefill",
-        JSON.stringify({
-          ...item,
-          providerName,
-        })
-      );
+    setIntegrationType("api");
+    if (!descriptor) {
+      return;
     }
 
-    onCancel();
-    router.push(
-      `/admin/store/products/new?sectionId=${item.suggestedSectionId}&prefill=provider`
-    );
-  };
-
-  const applyPreset = (preset: ProviderApiPreset) => {
-    setApiPreset(preset);
-    if (preset === "top1store") {
-      setAuthType("api-token");
-      setAuthParamName("api-token");
-      setProfileEndpoint("/client/api/profile");
-      setProductsEndpoint("/client/api/products");
-      setOrderEndpoint("/client/api/newOrder/{productId}/params");
-      setOrderMethod("GET");
-      setStatusEndpoint("/client/api/check");
-    } else if (preset === "smm_v2") {
-      setAuthType("query");
-      setAuthParamName("key");
-      setProfileEndpoint("");
-      setProductsEndpoint("");
-      setOrderEndpoint("");
-      setOrderMethod("POST");
-      setStatusEndpoint("");
-    } else {
-      setAuthType("bearer");
-      setAuthParamName("X-API-Key");
-      setProfileEndpoint("/api/profile");
-      setProductsEndpoint("/api/products");
-      setOrderEndpoint("/api/orders");
-      setOrderMethod("POST");
-      setStatusEndpoint("/api/orders/{orderId}");
+    if (!provider.id || !baseUrl.trim()) {
+      setBaseUrl(descriptor.defaultBaseUrl);
     }
+    setAuthType(descriptor.defaultAuthType);
+    setAuthParamName(descriptor.defaultAuthParamName);
+    setOrderMethod(descriptor.defaultOrderMethod);
+    setProfileEndpoint(descriptor.defaultEndpoints.profile);
+    setProductsEndpoint(descriptor.defaultEndpoints.products);
+    setOrderEndpoint(descriptor.defaultEndpoints.order);
+    setStatusEndpoint(descriptor.defaultEndpoints.status);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -181,13 +102,22 @@ export function ProviderFormModal({
     setError(null);
     setSaving(true);
     try {
-      await saveAdminProvider({
-        id: provider.id || undefined,
+      const resolvedAdapterType: ProviderAdapterType =
+        integrationType === "manual" ? "manual" : adapterType;
+
+      const credentialsPayload = {
+        ...(apiToken.trim() ? { apiToken: apiToken.trim() } : {}),
+        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+        ...(apiSecret.trim() ? { apiSecret: apiSecret.trim() } : {}),
+        ...(webhookSecret.trim() ? { webhookSecret: webhookSecret.trim() } : {}),
+      };
+
+      const providerPayload = {
         name,
         code,
-        baseUrl,
+        baseUrl: integrationType === "manual" ? "" : baseUrl,
         integrationType,
-        apiPreset,
+        adapterType: resolvedAdapterType,
         authType,
         authParamName,
         profileEndpoint,
@@ -198,11 +128,29 @@ export function ProviderFormModal({
         status,
         description,
         notes,
-        apiToken: apiToken.trim() || undefined,
-      });
+      };
+
+      if (provider.id) {
+        await updateAdminProviderApi(provider.id, providerPayload);
+        if (Object.keys(credentialsPayload).length > 0) {
+          await updateAdminProviderCredentialsApi(
+            provider.id,
+            credentialsPayload
+          );
+        }
+      } else {
+        await createAdminProviderApi({
+          ...providerPayload,
+          ...credentialsPayload,
+        });
+      }
       await onSaved("تم حفظ بيانات وإعدادات المزود بنجاح.");
-    } catch {
-      setError("تعذر حفظ إعدادات المزود.");
+    } catch (err) {
+      setError(
+        err instanceof AdminProvidersApiError || err instanceof Error
+          ? err.message
+          : "تعذر حفظ إعدادات المزود."
+      );
     } finally {
       setSaving(false);
     }
@@ -281,9 +229,20 @@ export function ProviderFormModal({
               </label>
               <select
                 value={integrationType}
-                onChange={(e) =>
-                  setIntegrationType(e.target.value as ProviderIntegrationType)
-                }
+                onChange={(e) => {
+                  const nextType = e.target.value as ProviderIntegrationType;
+                  if (nextType === "manual") {
+                    setIntegrationType("manual");
+                    setAdapterType("manual");
+                  } else {
+                    const nextAdapter =
+                      adapterType === "manual"
+                        ? (adapters.find((a) => a.adapterType !== "manual")
+                            ?.adapterType ?? "technorex_compatible")
+                        : adapterType;
+                    applyAdapter(nextAdapter);
+                  }
+                }}
                 className="w-full h-11 px-3.5 rounded-xl bg-surface-container-low text-on-surface border border-surface-container-highest"
               >
                 <option value="api">تكامل API تلقائي</option>
@@ -326,18 +285,28 @@ export function ProviderFormModal({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-label-md font-bold text-on-surface mb-1.5">
-                    نموذج API الجاهز (Preset)
+                    نوع المحول (Adapter Type)
                   </label>
                   <select
-                    value={apiPreset}
+                    value={adapterType}
                     onChange={(e) =>
-                      applyPreset(e.target.value as ProviderApiPreset)
+                      applyAdapter(e.target.value as ProviderAdapterType)
                     }
                     className="w-full h-11 px-3.5 rounded-xl bg-surface-container text-on-surface border border-surface-container-highest"
                   >
-                    <option value="top1store">Top1Store API</option>
-                    <option value="smm_v2">SMM Panel v2</option>
-                    <option value="custom">Custom REST API</option>
+                    {adapters.length > 0 ? (
+                      adapters
+                        .filter((a) => a.adapterType !== "manual")
+                        .map((a) => (
+                          <option key={a.adapterType} value={a.adapterType}>
+                            {a.label}
+                          </option>
+                        ))
+                    ) : (
+                      <option value={adapterType} disabled>
+                        لا توجد محولات مسجلة من الخادم
+                      </option>
+                    )}
                   </select>
                 </div>
 
@@ -355,20 +324,25 @@ export function ProviderFormModal({
                     <option value="api-token">Header: api-token</option>
                     <option value="bearer">Bearer Token</option>
                     <option value="query">Query Parameter</option>
+                    <option value="key_secret">API Key + Secret</option>
+                    <option value="hmac">HMAC Signature</option>
                   </select>
                 </div>
               </div>
 
-              <div>
-                <label className="block text-label-md font-bold text-on-surface mb-1.5">
-                  مفتاح الربط (API Token)
-                  {provider.tokenConfigured && (
-                    <span className="text-tertiary text-[11px] mr-2">
-                      (مضبوط حالياً {provider.maskedToken ?? ""})
-                    </span>
-                  )}
-                </label>
-                <div className="flex flex-col sm:flex-row gap-2">
+              {(authType === "api-token" ||
+                authType === "bearer" ||
+                authType === "query" ||
+                provider.tokenConfigured) && (
+                <div>
+                  <label className="block text-label-md font-bold text-on-surface mb-1.5">
+                    مفتاح الربط (API Token)
+                    {provider.tokenConfigured && (
+                      <span className="text-tertiary text-[11px] mr-2">
+                        (مضبوط حالياً {provider.maskedToken ?? ""})
+                      </span>
+                    )}
+                  </label>
                   <div className="relative flex-1 flex items-center">
                     <input
                       type={showToken ? "text" : "password"}
@@ -393,95 +367,84 @@ export function ProviderFormModal({
                       </span>
                     </button>
                   </div>
-
-                  <button
-                    type="button"
-                    disabled={fetchingCatalog}
-                    onClick={handleFetchCatalog}
-                    className="h-11 px-4 rounded-xl bg-tertiary/15 text-tertiary border border-tertiary/30 hover:bg-tertiary/25 font-bold text-label-md cursor-pointer flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50"
-                  >
-                    <span
-                      className={`material-symbols-outlined text-[18px] ${
-                        fetchingCatalog ? "animate-spin" : ""
-                      }`}
-                    >
-                      {fetchingCatalog ? "sync" : "cloud_download"}
-                    </span>
-                    {fetchingCatalog ? "جاري الجلب..." : "جلب البيانات"}
-                  </button>
                 </div>
-              </div>
+              )}
 
-              {/* Fetched External Products Grouped by Section */}
-              {externalProducts.length > 0 && (
-                <div className="p-3.5 rounded-2xl bg-surface-container border border-primary-container/30 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-bold text-label-md text-primary-container flex items-center gap-1.5">
-                      <span className="material-symbols-outlined text-[18px]">
-                        inventory_2
-                      </span>
-                      المنتجات المتاحة لدى المزود ({externalProducts.length})
-                    </p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {categories.map((cat) => (
-                        <button
-                          key={cat}
-                          type="button"
-                          onClick={() => setActiveCategory(cat)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
-                            activeCategory === cat
-                              ? "bg-primary-container text-on-primary"
-                              : "bg-surface-container-high text-secondary hover:text-on-surface"
-                          }`}
-                        >
-                          {cat}
-                        </button>
-                      ))}
+              {(authType === "key_secret" ||
+                authType === "hmac" ||
+                provider.hasApiKey ||
+                provider.hasApiSecret) && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-label-md font-bold text-on-surface mb-1.5">
+                        API Key
+                        {provider.hasApiKey && (
+                          <span className="text-tertiary text-[11px] mr-2">
+                            (مضبوط)
+                          </span>
+                        )}
+                      </label>
+                      <input
+                        type="password"
+                        dir="ltr"
+                        value={apiKey}
+                        onChange={(e) => setApiKey(e.target.value)}
+                        placeholder={
+                          provider.hasApiKey
+                            ? "اتركه فارغاً للإبقاء على الحالي"
+                            : "أدخل API Key..."
+                        }
+                        className="w-full h-11 px-3.5 rounded-xl bg-surface-container text-on-surface border border-surface-container-highest font-mono text-body-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-label-md font-bold text-on-surface mb-1.5">
+                        API Secret
+                        {provider.hasApiSecret && (
+                          <span className="text-tertiary text-[11px] mr-2">
+                            (مضبوط)
+                          </span>
+                        )}
+                      </label>
+                      <input
+                        type="password"
+                        dir="ltr"
+                        value={apiSecret}
+                        onChange={(e) => setApiSecret(e.target.value)}
+                        placeholder={
+                          provider.hasApiSecret
+                            ? "اتركه فارغاً للإبقاء على الحالي"
+                            : "أدخل API Secret..."
+                        }
+                        className="w-full h-11 px-3.5 rounded-xl bg-surface-container text-on-surface border border-surface-container-highest font-mono text-body-sm"
+                      />
                     </div>
                   </div>
-
-                  <div className="max-h-60 overflow-y-auto space-y-2 pr-0.5">
-                    {filteredExternal.map((ext) => (
-                      <div
-                        key={ext.externalId}
-                        className="p-3 rounded-xl bg-surface-container-low border border-surface-container-highest/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
-                      >
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <p className="font-bold text-body-sm text-on-surface">
-                              {ext.name}
-                            </p>
-                            <span className="px-2 py-0.5 rounded bg-surface-container-high text-secondary text-[10px] font-bold">
-                              {ext.categoryLabel}
-                            </span>
-                            {ext.isMultiServer && (
-                              <span className="px-2 py-0.5 rounded bg-secondary/15 text-secondary text-[10px] font-bold">
-                                متعدد السيرفرات
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[11px] text-secondary">
-                            تكلفة المزود تبدأ من:{" "}
-                            <strong className="text-tertiary">
-                              {ext.costPrice} ج.م
-                            </strong>{" "}
-                            • {ext.packages.length} باقات • ID: {ext.externalId}
-                          </p>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => void handleImportProduct(ext)}
-                          className="h-9 px-3.5 rounded-xl bg-primary-container text-on-primary font-bold text-[12px] hover:brightness-105 cursor-pointer flex items-center gap-1 shrink-0"
-                        >
-                          <span className="material-symbols-outlined text-[16px]">
-                            add
+                  {(authType === "hmac" || provider.hasWebhookSecret) && (
+                    <div>
+                      <label className="block text-label-md font-bold text-on-surface mb-1.5">
+                        Webhook / HMAC Secret
+                        {provider.hasWebhookSecret && (
+                          <span className="text-tertiary text-[11px] mr-2">
+                            (مضبوط)
                           </span>
-                          إضافة للمتجر
-                        </button>
-                      </div>
-                    ))}
-                  </div>
+                        )}
+                      </label>
+                      <input
+                        type="password"
+                        dir="ltr"
+                        value={webhookSecret}
+                        onChange={(e) => setWebhookSecret(e.target.value)}
+                        placeholder={
+                          provider.hasWebhookSecret
+                            ? "اتركه فارغاً للإبقاء على الحالي"
+                            : "أدخل Webhook / HMAC Secret..."
+                        }
+                        className="w-full h-11 px-3.5 rounded-xl bg-surface-container text-on-surface border border-surface-container-highest font-mono text-body-sm"
+                      />
+                    </div>
+                  )}
                 </div>
               )}
 

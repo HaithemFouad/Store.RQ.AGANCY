@@ -5,6 +5,14 @@
  * all admin accounts and sessions are managed exclusively by the NestJS backend.
  */
 
+import {
+  createAdminRoleApi,
+  deleteAdminRoleApi,
+  fetchAdminRolesApi,
+  updateAdminRoleApi,
+  updateAdminRoleStatusApi,
+} from "@/lib/api/admin-roles";
+
 export type AdminStatus = "active" | "inactive" | "suspended";
 
 export interface AdminSubPagePermission {
@@ -33,12 +41,14 @@ export interface AdminPageModuleDefinition {
 
 export interface AdminRole {
   id: string;
+  code?: string;
   nameAr: string;
   nameEn?: string;
   description: string;
   status: AdminStatus;
   /** IDs of allowed main pages, sub-pages, and content permissions */
   permissionIds: string[];
+  isSystem?: boolean;
   createdAt: string;
 }
 
@@ -473,68 +483,7 @@ export function getAllPermissionItems(): FlatPermissionItem[] {
   return items;
 }
 
-const ALL_PERMISSION_IDS = getAllPermissionItems().map((p) => p.id);
-
-const INITIAL_ROLES: AdminRole[] = [
-  {
-    id: "ROLE-001",
-    nameAr: "المدير العام (Super Admin)",
-    nameEn: "Super Administrator",
-    description:
-      "صلاحية كاملة وغير مقيدة لجميع صفحات لوحة التحكم، العمليات المالية، وإدارة المشرفين.",
-    status: "active",
-    permissionIds: ALL_PERMISSION_IDS,
-    createdAt: "2026-05-01T10:00:00.000Z",
-  },
-  {
-    id: "ROLE-002",
-    nameAr: "مشرف الطلبات والتنفيذ",
-    nameEn: "Orders Fulfillment Supervisor",
-    description:
-      "يظهر له فقط قسم الطلبات وطابور التنفيذ وقسم العملاء (عرض فقط) مع حجب الإعدادات المالية ووسائل الدفع والإدارة.",
-    status: "active",
-    permissionIds: [
-      "sub:overview:kpis",
-      "content:overview:view",
-      "sub:orders:all",
-      "sub:orders:queue",
-      "sub:orders:review",
-      "sub:orders:processing",
-      "sub:orders:completed",
-      "sub:orders:failed",
-      "content:orders:view",
-      "content:orders:dispatch",
-      "sub:customers:all",
-      "content:customers:view",
-    ],
-    createdAt: "2026-06-15T12:00:00.000Z",
-  },
-  {
-    pageId: "ROLE-003",
-    id: "ROLE-003",
-    nameAr: "مراجع الإيداعات والمالية",
-    nameEn: "Finance & Deposits Reviewer",
-    description:
-      "مخصص لمراجعة إيصالات الإيداع والفحص الجنائي وإدارة المحافظ مع حجب تعديل المنتجات ومفاتيح المزودين.",
-    status: "active",
-    permissionIds: [
-      "sub:overview:kpis",
-      "sub:overview:charts",
-      "content:overview:view",
-      "content:overview:profits",
-      "sub:deposits:requests",
-      "sub:deposits:wallets",
-      "sub:deposits:ledger",
-      "content:deposits:view",
-      "content:deposits:approve",
-      "sub:pm:cards",
-      "content:pm:view",
-    ],
-    createdAt: "2026-07-10T09:30:00.000Z",
-  } as AdminRole,
-];
-
-let rolesState: AdminRole[] = structuredClone(INITIAL_ROLES);
+let rolesState: AdminRole[] = [];
 let adminUsersState: AdminUser[] = [];
 let auditLogsState: AuditEvent[] = [];
 
@@ -543,7 +492,8 @@ export function hydrateAdministrationFromStorage(): void {
 }
 
 export async function syncAdministrationFromBackend(): Promise<void> {
-  // Administration users and audit logs will be synced from backend endpoints in Phase 2.
+  const roles = await fetchAdminRolesApi();
+  rolesState = roles;
 }
 
 export function getRoles(): AdminRole[] {
@@ -571,11 +521,11 @@ export function roleName(roleId: string): string {
  * (a main page is considered visible if at least one of its sub-pages or content permissions is selected).
  */
 export function getRoleAllowedModules(roleId: string): string[] {
-  if (roleId === "ROLE-001") {
-    return ADMIN_PAGE_PERMISSION_TREE.map((m) => m.pageLabel);
-  }
   const role = getRoleById(roleId);
   if (!role) return [];
+  if (role.code === "SUPER_ADMIN" || role.isSystem) {
+    return ADMIN_PAGE_PERMISSION_TREE.map((m) => m.pageLabel);
+  }
   const permSet = new Set(role.permissionIds);
 
   return ADMIN_PAGE_PERMISSION_TREE.filter(
@@ -589,7 +539,8 @@ export function getRoleAllowedModules(roleId: string): string[] {
  * Returns the list of hidden/blocked main page modules for a given Role.
  */
 export function getRoleBlockedModules(roleId: string): string[] {
-  if (roleId === "ROLE-001") return [];
+  const role = getRoleById(roleId);
+  if (role?.code === "SUPER_ADMIN" || role?.isSystem) return [];
   const allowed = new Set(getRoleAllowedModules(roleId));
   return ADMIN_PAGE_PERMISSION_TREE.map((m) => m.pageLabel).filter(
     (label) => !allowed.has(label)
@@ -620,7 +571,7 @@ export function deleteAdminUser(_id: string): boolean {
   throw new Error("حذف حسابات المشرفين يتم عبر الخادم (Backend API) فقط.");
 }
 
-export function saveRole(
+export async function saveRole(
   input: {
     nameAr: string;
     nameEn?: string;
@@ -629,57 +580,37 @@ export function saveRole(
     permissionIds: string[];
   },
   existingId?: string
-): AdminRole {
-  const nowIso = new Date().toISOString();
-
-  if (existingId) {
-    const existing = rolesState.find((r) => r.id === existingId);
-    if (!existing) throw new Error("الدور غير موجود");
-
-    const updated: AdminRole = {
-      ...existing,
-      nameAr: input.nameAr.trim(),
-      nameEn: input.nameEn?.trim() || undefined,
-      description: input.description.trim(),
-      status: input.status,
-      permissionIds: Array.from(new Set(input.permissionIds)),
-    };
-    rolesState = rolesState.map((r) => (r.id === existingId ? updated : r));
-    return updated;
-  }
-
-  const created: AdminRole = {
-    id: `ROLE-${String(rolesState.length + 1).padStart(3, "0")}-${Date.now().toString().slice(-3)}`,
+): Promise<AdminRole> {
+  const payload = {
     nameAr: input.nameAr.trim(),
     nameEn: input.nameEn?.trim() || undefined,
     description: input.description.trim(),
     status: input.status,
     permissionIds: Array.from(new Set(input.permissionIds)),
-    createdAt: nowIso,
   };
 
+  if (existingId) {
+    const updated = await updateAdminRoleApi(existingId, payload);
+    rolesState = rolesState.map((r) => (r.id === existingId ? updated : r));
+    return updated;
+  }
+
+  const created = await createAdminRoleApi(payload);
   rolesState = [created, ...rolesState];
   return created;
 }
 
-export function setRoleStatus(id: string, status: AdminStatus): boolean {
-  if (id === "ROLE-001" && status !== "active") {
-    throw new Error("لا يمكن تعطيل دور المدير العام");
-  }
-  const target = rolesState.find((r) => r.id === id);
-  if (!target) return false;
-  target.status = status;
+export async function setRoleStatus(
+  id: string,
+  status: AdminStatus
+): Promise<boolean> {
+  const updated = await updateAdminRoleStatusApi(id, status);
+  rolesState = rolesState.map((r) => (r.id === id ? updated : r));
   return true;
 }
 
-export function deleteRole(id: string): boolean {
-  if (id === "ROLE-001") {
-    throw new Error("لا يمكن حذف دور المدير العام");
-  }
-  const hasAssignedUsers = adminUsersState.some((u) => u.roleId === id);
-  if (hasAssignedUsers) {
-    throw new Error("لا يمكن حذف دور مرتبط بمستخدمين إداريين حاليين");
-  }
+export async function deleteRole(id: string): Promise<boolean> {
+  await deleteAdminRoleApi(id);
   rolesState = rolesState.filter((r) => r.id !== id);
   return true;
 }

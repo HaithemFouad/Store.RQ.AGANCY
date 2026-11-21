@@ -442,11 +442,11 @@ function RoleFormModal({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       if (!nameAr.trim()) throw new Error("اسم الدور الإداري مطلوب");
-      saveRole(
+      await saveRole(
         {
           nameAr: nameAr.trim(),
           nameEn: nameEn.trim() || undefined,
@@ -903,10 +903,10 @@ export function AdministrationPage({ kind }: { kind: Kind }) {
     }
   };
 
-  const handleToggleRoleStatus = (r: AdminRole) => {
+  const handleToggleRoleStatus = async (r: AdminRole) => {
     try {
       const next: AdminStatus = r.status === "active" ? "inactive" : "active";
-      setRoleStatus(r.id, next);
+      await setRoleStatus(r.id, next);
       notify("success", next === "active" ? "تم تفعيل الدور" : "تم تعطيل الدور");
       setTick((x) => x + 1);
     } catch (err) {
@@ -914,10 +914,10 @@ export function AdministrationPage({ kind }: { kind: Kind }) {
     }
   };
 
-  const handleDeleteRole = (r: AdminRole) => {
+  const handleDeleteRole = async (r: AdminRole) => {
     if (!window.confirm(`هل تريد حذف الدور "${r.nameAr}"؟`)) return;
     try {
-      deleteRole(r.id);
+      await deleteRole(r.id);
       notify("success", "تم حذف الدور بنجاح");
       setTick((x) => x + 1);
     } catch (err) {
@@ -1312,7 +1312,7 @@ export function AdministrationPage({ kind }: { kind: Kind }) {
                     <span>تخصيص الصفحات والمحتوى</span>
                   </button>
 
-                  {role.id !== "ROLE-001" && (
+                  {role.code !== "SUPER_ADMIN" && !role.isSystem && (
                     <div className="flex items-center gap-2">
                       <button
                         type="button"

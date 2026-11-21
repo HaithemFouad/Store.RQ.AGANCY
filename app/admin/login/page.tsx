@@ -23,7 +23,14 @@ export default function AdminLoginPage() {
 
   useEffect(() => {
     let active = true;
-    adminMeApi()
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("reason") === "session_expired") {
+        setError("انتهت جلسة تسجيل الدخول، يرجى تسجيل الدخول مرة أخرى.");
+      }
+    }
+
+    adminMeApi({ skipAutoLogout: true })
       .then(() => {
         if (active) {
           router.replace("/admin");

@@ -1,6 +1,5 @@
 /**
  * TypeScript Data Model for Admin Service Providers (`/admin/provider`).
- * TODO(BACKEND): Connect to real encrypted provider secrets & API endpoints later.
  */
 
 export type ProviderStatus =
@@ -11,9 +10,49 @@ export type ProviderStatus =
 
 export type ProviderIntegrationType = "api" | "manual";
 
-export type ProviderApiPreset = "top1store" | "smm_v2" | "custom";
+export type ProviderAdapterType =
+  | "top1store"
+  | "technorex_compatible"
+  | "smm_v2"
+  | "custom_rest"
+  | "manual";
 
-export type ProviderAuthType = "api-token" | "bearer" | "query";
+export type ProviderApiPreset =
+  | "top1store"
+  | "technorex_compatible"
+  | "smm_v2"
+  | "custom";
+
+export type ProviderAuthType =
+  | "api-token"
+  | "bearer"
+  | "query"
+  | "key_secret"
+  | "hmac";
+
+export interface ProviderAdapterDescriptor {
+  adapterType: ProviderAdapterType;
+  label: string;
+  defaultBaseUrl: string;
+  defaultAuthType: ProviderAuthType;
+  defaultAuthParamName: string;
+  defaultOrderMethod: "GET" | "POST";
+  defaultEndpoints: {
+    profile: string;
+    products: string;
+    order: string;
+    status: string;
+  };
+}
+
+export type ProviderSyncStatus = "idle" | "running" | "success" | "failed";
+
+export interface ProviderSyncStats {
+  reviewedCount: number;
+  priceChangedCount: number;
+  becameUnavailableCount: number;
+  becameAvailableCount: number;
+}
 
 export interface ServiceProvider {
   id: string;
@@ -21,7 +60,8 @@ export interface ServiceProvider {
   code: string;
   baseUrl: string;
   integrationType: ProviderIntegrationType;
-  apiPreset: ProviderApiPreset;
+  adapterType?: ProviderAdapterType;
+  apiPreset?: ProviderApiPreset;
   authType: ProviderAuthType;
   authParamName: string;
   profileEndpoint: string;
@@ -32,11 +72,22 @@ export interface ServiceProvider {
   status: ProviderStatus;
   description: string;
   notes?: string;
+  timeoutMs?: number;
+  webhookEnabled?: boolean;
   tokenConfigured: boolean;
-  maskedToken?: string;
-  lastBalance?: string;
-  lastConnectionCheck?: string;
-  lastError?: string;
+  maskedToken?: string | null;
+  hasApiKey?: boolean;
+  hasApiSecret?: boolean;
+  hasWebhookSecret?: boolean;
+  lastBalance?: string | null;
+  lastConnectionCheck?: string | null;
+  lastError?: string | null;
+  autoSyncEnabled?: boolean;
+  lastCatalogFetchAt?: string | null;
+  lastSyncedAt?: string | null;
+  syncStatus?: ProviderSyncStatus;
+  syncError?: string | null;
+  lastSyncStats?: ProviderSyncStats;
 }
 
 export interface ServiceProviderInput {
@@ -45,7 +96,8 @@ export interface ServiceProviderInput {
   code: string;
   baseUrl: string;
   integrationType: ProviderIntegrationType;
-  apiPreset: ProviderApiPreset;
+  adapterType?: ProviderAdapterType;
+  apiPreset?: ProviderApiPreset;
   authType: ProviderAuthType;
   authParamName: string;
   profileEndpoint: string;
@@ -56,7 +108,12 @@ export interface ServiceProviderInput {
   status: ProviderStatus;
   description: string;
   notes?: string;
+  timeoutMs?: number;
+  webhookEnabled?: boolean;
   apiToken?: string;
+  apiKey?: string;
+  apiSecret?: string;
+  webhookSecret?: string;
 }
 
 export interface ProviderProductMapping {
@@ -77,9 +134,77 @@ export interface ProviderExternalPackage {
 export interface ProviderExternalProduct {
   externalId: string;
   name: string;
+  categoryLabel?: string;
+  categoryId?: string;
+  suggestedSectionId?: string;
+  costPrice?: number;
+  price?: number;
+  currency?: string;
+  available?: boolean;
+  isMultiServer?: boolean;
+  packages?: ProviderExternalPackage[];
+}
+
+export type ProviderProductAvailability = "available" | "unavailable" | "unknown";
+
+export interface ProviderCategoryItem {
+  id: string;
+  externalCategoryId: string;
+  name: string;
+  productCount: number;
+  isDefault: boolean;
+  lastFetchedAt: string;
+}
+
+export interface CachedProviderProduct {
+  id: string;
+  externalId: string;
+  name: string;
+  categoryId: string;
   categoryLabel: string;
-  suggestedSectionId: string;
   costPrice: number;
-  isMultiServer: boolean;
-  packages: ProviderExternalPackage[];
+  price: number;
+  currency: string;
+  availability: ProviderProductAvailability;
+  available: boolean;
+  params?: string[];
+  lastFetchedAt: string;
+  lastSyncedAt: string | null;
+  addedToStore: boolean;
+  mappingId: string | null;
+  storeProductId: string | null;
+  profitMarginPct: number | null;
+  calculatedSellPrice: number | null;
+  isAvailableForPurchase: boolean;
+}
+
+export interface CachedProviderCatalogResponse {
+  providerId: string;
+  providerName: string;
+  lastCatalogFetchAt: string | null;
+  lastSyncedAt: string | null;
+  syncStatus: ProviderSyncStatus;
+  syncError: string | null;
+  autoSyncEnabled: boolean;
+  lastSyncStats: ProviderSyncStats;
+  categories: ProviderCategoryItem[];
+  products: CachedProviderProduct[];
+}
+
+export interface ProductChangeHistoryItem {
+  id: string;
+  providerId: string;
+  providerName: string;
+  productId: string | null;
+  providerProductId: string;
+  productName: string;
+  changeType: "price_change" | "availability_change";
+  oldPrice: number | null;
+  newPrice: number | null;
+  profitMarginPct: number | null;
+  oldSellPrice: number | null;
+  newSellPrice: number | null;
+  oldAvailability: string | null;
+  newAvailability: string | null;
+  changedAt: string;
 }

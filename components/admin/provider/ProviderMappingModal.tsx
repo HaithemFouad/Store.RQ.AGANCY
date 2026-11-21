@@ -1,15 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { fetchAdminProductsApi } from "@/lib/api/admin-products";
 import {
-  fetchAdminProviderMappings,
-  saveAdminProviderMapping,
-} from "@/lib/mock/admin-provider";
-import { fetchAdminAllProducts } from "@/lib/mock/admin-store";
-import type {
-  ProviderProductMapping,
-  ServiceProvider,
-} from "@/lib/types/admin-provider";
+  AdminProvidersApiError,
+  fetchAdminProviderMappingsApi,
+  upsertAdminProviderMappingApi,
+} from "@/lib/api/admin-providers";
+import type { ServiceProvider } from "@/lib/types/admin-provider";
 import type { StoreProduct } from "@/lib/types/admin-store";
 
 interface ProviderMappingModalProps {
@@ -25,21 +23,31 @@ export function ProviderMappingModal({
   const [mappings, setMappings] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     Promise.all([
-      fetchAdminAllProducts(),
-      fetchAdminProviderMappings(provider.id),
+      fetchAdminProductsApi(),
+      fetchAdminProviderMappingsApi(provider.id),
     ])
-      .then(([allProds, provMappings]) => {
+      .then(([prodRes, provMappings]) => {
         if (!active) return;
-        setProducts(allProds);
+        setProducts(prodRes.products ?? []);
         const map: Record<string, string> = {};
         for (const m of provMappings) {
           map[m.productId] = m.externalProductId;
         }
         setMappings(map);
+        setError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(
+          err instanceof AdminProvidersApiError || err instanceof Error
+            ? err.message
+            : "تعذر تحميل بيانات ربط المنتجات من الخادم."
+        );
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -51,17 +59,21 @@ export function ProviderMappingModal({
 
   const handleSaveMapping = async (product: StoreProduct) => {
     setSavingId(product.id);
+    setError(null);
     try {
       const extId = (mappings[product.id] ?? "").trim();
-      const payload: ProviderProductMapping = {
+      await upsertAdminProviderMappingApi(provider.id, {
         productId: product.id,
         productName: product.name,
         sectionId: product.sectionId,
-        providerId: provider.id,
         externalProductId: extId,
-        mappingStatus: extId ? "mapped" : "unmapped",
-      };
-      await saveAdminProviderMapping(payload);
+      });
+    } catch (err) {
+      setError(
+        err instanceof AdminProvidersApiError || err instanceof Error
+          ? err.message
+          : "تعذر حفظ ربط المنتج."
+      );
     } finally {
       setSavingId(null);
     }
@@ -95,6 +107,11 @@ export function ProviderMappingModal({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-3">
+          {error && (
+            <div className="p-3 rounded-xl bg-error-container/30 border border-error/40 text-error text-body-sm font-bold">
+              {error}
+            </div>
+          )}
           {loading ? (
             <div className="space-y-2.5">
               {[1, 2, 3].map((n) => (

@@ -35,6 +35,7 @@ export default () => ({
     limit: parseInt(process.env.THROTTLE_LIMIT || '60', 10),
   },
   security: {
+    providerEncryptionKey: process.env.PROVIDER_ENCRYPTION_KEY || '',
     loginMaxFailedAttempts: parseInt(
       process.env.LOGIN_MAX_FAILED_ATTEMPTS || '5',
       10,

@@ -191,7 +191,7 @@ const DEFAULT_VODAFONE_FIELDS: PaymentBuilderField[] = [
     helperText: "يرجى إرفاق لقطة شاشة واضحة لرسالة نجاح التحويل",
     required: true,
     width: "100%",
-    allowedExtensions: ["JPG", "PNG"],
+    allowedExtensions: ["JPG", "PNG", "WEBP"],
     maxFileSizeMb: 5,
     conditionalRule: "الحالة: إظهار هذا الحقل دائماً لجميع عمليات فودافون كاش.",
   },

@@ -16,9 +16,9 @@ import {
   adminLogoutAllApi,
   adminLogoutApi,
   adminMeApi,
-  adminRefreshApi,
   type AuthenticatedAdmin,
 } from "@/lib/api/admin-auth";
+import { subscribeAdminSessionEvents } from "@/lib/api/admin-client";
 import type { AdminDateRange } from "@/lib/mock/admin-overview";
 
 interface AdminShellContextValue {
@@ -79,15 +79,9 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
       setCurrentAdmin(admin);
       setAuthStatus("authenticated");
     } catch {
-      try {
-        const { admin } = await adminRefreshApi();
-        setCurrentAdmin(admin);
-        setAuthStatus("authenticated");
-      } catch {
-        setCurrentAdmin(null);
-        setAuthStatus("unauthenticated");
-        router.replace("/admin/login");
-      }
+      setCurrentAdmin(null);
+      setAuthStatus("unauthenticated");
+      router.replace("/admin/login");
     }
   }, [isLoginRoute, router]);
 
@@ -99,6 +93,53 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     setAuthStatus("loading");
     void verifySession();
   }, [isLoginRoute, verifySession]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeAdminSessionEvents((event) => {
+      if (event.type === "expired" || event.type === "logout") {
+        setCurrentAdmin(null);
+        setAuthStatus("unauthenticated");
+        if (!isLoginRoute) {
+          router.replace(
+            event.type === "expired"
+              ? "/admin/login?reason=session_expired"
+              : "/admin/login"
+          );
+        }
+      }
+    });
+    return unsubscribe;
+  }, [isLoginRoute, router]);
+
+  useEffect(() => {
+    if (isLoginRoute || authStatus !== "authenticated") return;
+
+    const checkSessionSilently = () => {
+      void adminMeApi()
+        .then(({ admin }) => {
+          setCurrentAdmin(admin);
+        })
+        .catch(() => {
+          // adminFetch handles 401 -> refresh -> notifyAdminSessionExpired()
+        });
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        checkSessionSilently();
+      }
+    };
+
+    window.addEventListener("focus", checkSessionSilently);
+    document.addEventListener("visibilitychange", handleVisibility);
+    const intervalId = window.setInterval(checkSessionSilently, 60_000);
+
+    return () => {
+      window.removeEventListener("focus", checkSessionSilently);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.clearInterval(intervalId);
+    };
+  }, [authStatus, isLoginRoute]);
 
   const logout = useCallback(async () => {
     try {
@@ -156,11 +197,10 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
             </span>
           </div>
           <p className="font-label-md text-xs text-secondary font-bold">
-            جاري التحقق من صلاحية الجلسة الإدارية...
+            {authStatus === "unauthenticated"
+              ? "انتهت الجلسة، جاري التحويل إلى صفحة تسجيل الدخول..."
+              : "جاري التحقق من صلاحية الجلسة الإدارية..."}
           </p>
-        </div>
-        <div className="hidden" aria-hidden="true">
-          {children}
         </div>
       </AdminShellContext.Provider>
     );

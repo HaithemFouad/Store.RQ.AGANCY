@@ -97,6 +97,7 @@ export interface StoreProduct {
   pricingType: ProductPricingType;
   /** Note: "api" is a UI label only in this phase; no provider integration is active. */
   fulfillment: ProductFulfillmentType;
+  providerId?: string;
   providerLabel?: string;
   externalProviderId?: string;
   monthlySalesCount?: number;
@@ -121,6 +122,7 @@ export interface StoreProductInput {
   openingType: ProductOpeningType;
   pricingType: ProductPricingType;
   fulfillment: ProductFulfillmentType;
+  providerId?: string;
   providerLabel?: string;
   externalProviderId?: string;
   fields: ProductField[];

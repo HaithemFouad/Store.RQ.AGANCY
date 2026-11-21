@@ -737,7 +737,7 @@ export function customerMethodToAdminConfig(
       helperText: "يرجى إرفاق لقطة شاشة واضحة لرسالة نجاح التحويل",
       required: true,
       width: "100%",
-      allowedExtensions: ["JPG", "PNG"],
+      allowedExtensions: ["JPG", "PNG", "WEBP"],
       maxFileSizeMb: 5,
     });
   }

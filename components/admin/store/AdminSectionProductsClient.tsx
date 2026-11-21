@@ -10,13 +10,13 @@ import {
   PricingTypeBadge,
   SectionStatusBadge,
 } from "@/components/admin/store/StoreBadges";
+import { fetchAdminCategoryByIdApi } from "@/lib/api/admin-categories";
 import {
-  bulkUpdateAdminProducts,
-  deleteOrArchiveAdminProduct,
-  fetchAdminSectionProducts,
-  fetchAdminStoreSectionById,
-  toggleAdminProductStatus,
-} from "@/lib/mock/admin-store";
+  bulkUpdateAdminProductsApi,
+  deleteOrArchiveAdminProductApi,
+  fetchAdminSectionProductsApi,
+  toggleAdminProductStatusApi,
+} from "@/lib/api/admin-products";
 import type {
   ProductFulfillmentType,
   ProductOpeningType,
@@ -58,8 +58,8 @@ export function AdminSectionProductsClient({
     setLoading(true);
     try {
       const [sec, prods] = await Promise.all([
-        fetchAdminStoreSectionById(sectionId),
-        fetchAdminSectionProducts(sectionId),
+        fetchAdminCategoryByIdApi(sectionId),
+        fetchAdminSectionProductsApi(sectionId),
       ]);
       setSection(sec);
       setProducts(prods);
@@ -71,8 +71,8 @@ export function AdminSectionProductsClient({
   useEffect(() => {
     let active = true;
     Promise.all([
-      fetchAdminStoreSectionById(sectionId),
-      fetchAdminSectionProducts(sectionId),
+      fetchAdminCategoryByIdApi(sectionId),
+      fetchAdminSectionProductsApi(sectionId),
     ])
       .then(([sec, prods]) => {
         if (active) {
@@ -141,13 +141,13 @@ export function AdminSectionProductsClient({
 
   const handleBulkAction = async (action: "activate" | "deactivate") => {
     if (selectedIds.length === 0) return;
-    await bulkUpdateAdminProducts(sectionId, selectedIds, action);
+    await bulkUpdateAdminProductsApi(selectedIds, action);
     setSelectedIds([]);
     await loadData();
   };
 
   const handleToggleProduct = async (p: StoreProduct) => {
-    await toggleAdminProductStatus(sectionId, p.id, !p.isActive);
+    await toggleAdminProductStatusApi(p.id, !p.isActive);
     await loadData();
   };
 
@@ -155,7 +155,7 @@ export function AdminSectionProductsClient({
     if (!targetProduct) return;
     setSubmitting(true);
     try {
-      await deleteOrArchiveAdminProduct(sectionId, targetProduct.id);
+      await deleteOrArchiveAdminProductApi(targetProduct.id);
       setTargetProduct(null);
       await loadData();
     } finally {

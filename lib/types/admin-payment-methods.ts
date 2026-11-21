@@ -33,10 +33,17 @@ export interface PaymentBuilderField {
   conditionalRule?: string;
 }
 
+export type ReceiverIdentifierType =
+  | "ipa"
+  | "binance_uid"
+  | "address"
+  | "phone";
+
 export interface PaymentReceiverWallet {
   id: string;
   title: string;
   accountValue: string;
+  identifierType?: ReceiverIdentifierType;
   status: "active" | "backup";
 }
 
@@ -61,6 +68,8 @@ export interface PaymentMethodConfig {
   minAmount?: number;
   maxAmount?: number;
   feePercentage?: number;
+  fixedFee?: number;
+  processingTimeLabel?: string;
   badgeText?: string;
   badgeTone?: "gold" | "mint" | "purple" | "neutral";
   icon: string;
@@ -69,6 +78,9 @@ export interface PaymentMethodConfig {
   iconWrapperClass: string;
   featuredGradient?: boolean;
   isActive: boolean;
+  isArchived?: boolean;
+  displayOrder?: number;
+  receiptUploadEnabled?: boolean;
   versionLabel: string;
   lastModifiedText: string;
   statsGrid: Array<{
@@ -85,4 +97,10 @@ export interface PaymentMethodConfig {
   smartRotationLimitText: string;
   receiverWallets: PaymentReceiverWallet[];
   fields: PaymentBuilderField[];
+  verificationConfig?: {
+    providerType: "binance_pay" | "instapay" | "manual";
+    timeWindowMinutes: number;
+    amountTolerancePct: number;
+    autoApproveEnabled: boolean;
+  };
 }

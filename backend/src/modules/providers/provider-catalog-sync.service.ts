@@ -1,0 +1,1100 @@
+import {
+  BadRequestException,
+  ConflictException,
+  HttpException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model, Types } from 'mongoose';
+import type { AuthenticatedAdminContext } from '../../common/decorators/current-admin.decorator';
+import type { RequestMeta } from '../../common/utils/request-meta.util';
+import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import {
+  type ProviderAdapterContext,
+  ProviderAdapterError,
+  type ProviderCatalogProduct,
+} from './adapters/provider-adapter.interface';
+import { ProviderAdapterRegistry } from './adapters/provider-adapter.registry';
+import { CredentialsService } from './credentials.service';
+import {
+  ProductChangeHistory,
+  type ProductChangeHistoryDocument,
+} from './schemas/product-change-history.schema';
+import {
+  ProductProviderMapping,
+  type ProductProviderMappingDocument,
+  type ProviderProductAvailability,
+} from './schemas/product-provider-mapping.schema';
+import {
+  ProviderCategory,
+  type ProviderCategoryDocument,
+} from './schemas/provider-category.schema';
+import {
+  ProviderProduct,
+  type ProviderProductDocument,
+} from './schemas/provider-product.schema';
+import {
+  ServiceProvider,
+  type ServiceProviderDocument,
+} from './schemas/service-provider.schema';
+import {
+  StoreProduct,
+  type StoreProductDocument,
+} from './schemas/store-product.schema';
+
+const DEFAULT_CATEGORY_ID = '__other__';
+const DEFAULT_CATEGORY_NAME = 'منتجات أخرى';
+const SYNC_LOCK_TTL_MS = 5 * 60 * 1000;
+
+export function calculateSellingPrice(
+  providerCost: number,
+  profitMarginPct: number,
+): number {
+  const safeCost = Number.isFinite(providerCost) && providerCost >= 0 ? providerCost : 0;
+  const safeMargin =
+    Number.isFinite(profitMarginPct) && profitMarginPct >= 0 ? profitMarginPct : 0;
+  return Math.round(safeCost * (1 + safeMargin / 100) * 100) / 100;
+}
+
+function resolveNormalizedAvailability(
+  item: ProviderCatalogProduct,
+): ProviderProductAvailability {
+  if (item.availability) return item.availability;
+  if (item.available === true) return 'available';
+  if (item.available === false) return 'unavailable';
+  return 'unknown';
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+@Injectable()
+export class ProviderCatalogSyncService {
+  private readonly logger = new Logger(ProviderCatalogSyncService.name);
+
+  constructor(
+    @InjectModel(ServiceProvider.name)
+    private readonly providerModel: Model<ServiceProviderDocument>,
+    @InjectModel(ProviderCategory.name)
+    private readonly categoryModel: Model<ProviderCategoryDocument>,
+    @InjectModel(ProviderProduct.name)
+    private readonly providerProductModel: Model<ProviderProductDocument>,
+    @InjectModel(ProductProviderMapping.name)
+    private readonly mappingModel: Model<ProductProviderMappingDocument>,
+    @InjectModel(StoreProduct.name)
+    private readonly storeProductModel: Model<StoreProductDocument>,
+    @InjectModel(ProductChangeHistory.name)
+    private readonly changeHistoryModel: Model<ProductChangeHistoryDocument>,
+    private readonly credentialsService: CredentialsService,
+    private readonly adapterRegistry: ProviderAdapterRegistry,
+    private readonly auditLogsService: AuditLogsService,
+  ) {}
+
+  private async buildAdapterContext(
+    provider: ServiceProviderDocument,
+  ): Promise<ProviderAdapterContext> {
+    const credentials =
+      (await this.credentialsService.getDecryptedCredentialsInternal(
+        provider._id,
+      )) ?? {};
+
+    return {
+      providerId: provider._id.toString(),
+      code: provider.code,
+      baseUrl: provider.baseUrl,
+      timeoutMs: provider.timeoutMs,
+      authType: provider.authType,
+      authParamName: provider.authParamName,
+      endpoints: {
+        profile: provider.profileEndpoint || undefined,
+        products: provider.productsEndpoint || undefined,
+        order: provider.orderEndpoint || undefined,
+        status: provider.statusEndpoint || undefined,
+      },
+      credentials,
+    };
+  }
+
+  private async acquireSyncLock(
+    providerId: Types.ObjectId,
+  ): Promise<ServiceProviderDocument | null> {
+    const now = new Date();
+    const lockUntil = new Date(now.getTime() + SYNC_LOCK_TTL_MS);
+
+    const lockedDoc = await this.providerModel.collection.findOneAndUpdate(
+      {
+        _id: providerId,
+        $or: [
+          { syncLockUntil: null },
+          { syncLockUntil: { $exists: false } },
+          { syncLockUntil: { $lt: now } },
+        ],
+      },
+      {
+        $set: {
+          syncStatus: 'running',
+          syncLockUntil: lockUntil,
+          syncError: null,
+        },
+      },
+      { returnDocument: 'after' },
+    );
+
+    if (!lockedDoc) return null;
+    return this.providerModel.findById(providerId).exec();
+  }
+
+  private async releaseSyncLock(
+    providerId: Types.ObjectId,
+    updates: Record<string, unknown>,
+  ): Promise<void> {
+    await this.providerModel
+      .updateOne(
+        { _id: providerId },
+        {
+          $set: {
+            syncLockUntil: null,
+            ...updates,
+          },
+        },
+      )
+      .exec();
+  }
+
+  private async fetchCatalogWithRetry(
+    provider: ServiceProviderDocument,
+    maxRetries = 2,
+  ): Promise<ProviderCatalogProduct[]> {
+    const adapter = this.adapterRegistry.getAdapter(provider.adapterType);
+    const ctx = await this.buildAdapterContext(provider);
+
+    let attempt = 0;
+    while (true) {
+      try {
+        return await adapter.fetchCatalog(ctx);
+      } catch (err) {
+        const isRetryable =
+          err instanceof ProviderAdapterError && err.isRetryable;
+        if (!isRetryable || attempt >= maxRetries) {
+          throw err;
+        }
+        attempt += 1;
+        const delayMs =
+          err instanceof ProviderAdapterError && err.retryAfterSeconds
+            ? Math.min(err.retryAfterSeconds * 1000, 5000)
+            : 300 * attempt;
+        await sleep(delayMs);
+      }
+    }
+  }
+
+  private resolveCategoryForItem(item: ProviderCatalogProduct): {
+    categoryId: string;
+    categoryName: string;
+    isDefault: boolean;
+  } {
+    const rawName = item.categoryLabel?.trim() || '';
+    const rawId = item.categoryId?.trim() || '';
+
+    if (!rawName && !rawId) {
+      return {
+        categoryId: DEFAULT_CATEGORY_ID,
+        categoryName: DEFAULT_CATEGORY_NAME,
+        isDefault: true,
+      };
+    }
+
+    // Keep distinct categories separate using external id or exact normalized category label
+    const categoryName = rawName || `قسم ${rawId}`;
+    const categoryId = rawId
+      ? `cat_${rawId}`
+      : `label_${categoryName.toLowerCase()}`;
+    return {
+      categoryId,
+      categoryName,
+      isDefault: false,
+    };
+  }
+
+  /**
+   * "جلب جميع المنتجات": Fetches full catalog from external provider once,
+   * caches categories & products in MongoDB, and returns cached view.
+   */
+  async fetchAndCacheFullCatalog(
+    id: string,
+    admin: AuthenticatedAdminContext,
+    meta: RequestMeta,
+  ) {
+    if (!Types.ObjectId.isValid(id)) {
+      throw new NotFoundException('مزود الخدمة غير موجود.');
+    }
+    const existing = await this.providerModel.findById(id).exec();
+    if (!existing) {
+      throw new NotFoundException('مزود الخدمة غير موجود.');
+    }
+
+    const lockedProvider = await this.acquireSyncLock(existing._id);
+    if (!lockedProvider) {
+      throw new ConflictException(
+        'عملية جلب أو مزامنة قيد التنفيذ بالفعل لهذا المزود.',
+      );
+    }
+
+    const now = new Date();
+    try {
+      const items = await this.fetchCatalogWithRetry(lockedProvider);
+
+      const categoryMap = new Map<
+        string,
+        { name: string; isDefault: boolean; count: number }
+      >();
+
+      for (const item of items) {
+        if (!item.externalId) continue;
+        const cat = this.resolveCategoryForItem(item);
+        const existingCat = categoryMap.get(cat.categoryId);
+        if (existingCat) {
+          existingCat.count += 1;
+        } else {
+          categoryMap.set(cat.categoryId, {
+            name: cat.categoryName,
+            isDefault: cat.isDefault,
+            count: 1,
+          });
+        }
+
+        const costPrice =
+          item.price !== undefined && Number.isFinite(item.price)
+            ? item.price
+            : 0;
+        const availability = resolveNormalizedAvailability(item);
+
+        await this.providerProductModel
+          .findOneAndUpdate(
+            { providerId: existing._id, externalId: item.externalId },
+            {
+              $set: {
+                name: item.name,
+                categoryId: cat.categoryId,
+                categoryName: cat.categoryName,
+                costPrice,
+                currency: item.currency || 'EGP',
+                availability,
+                params: item.params ?? [],
+                raw:
+                  item.raw && typeof item.raw === 'object'
+                    ? (item.raw as Record<string, unknown>)
+                    : null,
+                lastFetchedAt: now,
+              },
+            },
+            { upsert: true, new: true },
+          )
+          .exec();
+      }
+
+      // Upsert categories and update counts from cached products
+      const allCachedProducts = await this.providerProductModel
+        .find({ providerId: existing._id })
+        .exec();
+
+      const actualCounts = new Map<
+        string,
+        { name: string; count: number; isDefault: boolean }
+      >();
+      for (const prod of allCachedProducts) {
+        const entry = actualCounts.get(prod.categoryId);
+        if (entry) {
+          entry.count += 1;
+        } else {
+          actualCounts.set(prod.categoryId, {
+            name: prod.categoryName,
+            count: 1,
+            isDefault: prod.categoryId === DEFAULT_CATEGORY_ID,
+          });
+        }
+      }
+
+      for (const [extCatId, info] of actualCounts.entries()) {
+        await this.categoryModel
+          .findOneAndUpdate(
+            { providerId: existing._id, externalCategoryId: extCatId },
+            {
+              $set: {
+                name: info.name,
+                productCount: info.count,
+                isDefault: info.isDefault,
+                lastFetchedAt: now,
+              },
+            },
+            { upsert: true },
+          )
+          .exec();
+      }
+
+      await this.releaseSyncLock(existing._id, {
+        lastCatalogFetchAt: now,
+        syncStatus: 'success',
+        syncError: null,
+        lastError: null,
+      });
+
+      await this.auditLogsService.record({
+        actorId: admin.id,
+        actorEmail: admin.email,
+        module: 'مزودو الخدمات',
+        action: 'جلب جميع منتجات المزود',
+        entityId: existing._id.toString(),
+        summary: `تم جلب وتخزين ${items.length} منتجاً من المزود (${existing.name}).`,
+        result: 'success',
+        ...meta,
+      });
+
+      return this.getCachedCatalog(id);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'فشل جلب كتالوج المنتجات.';
+      await this.releaseSyncLock(existing._id, {
+        syncStatus: 'failed',
+        syncError: msg,
+        lastError: msg,
+      });
+
+      if (err instanceof ProviderAdapterError) {
+        const status =
+          err.statusCode && err.statusCode >= 400 && err.statusCode < 600
+            ? err.statusCode
+            : 502;
+        throw new HttpException(err.message, status);
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Reads locally cached categories and products from MongoDB.
+   * NEVER triggers an external HTTP request to the provider.
+   */
+  async getCachedCatalog(id: string) {
+    if (!Types.ObjectId.isValid(id)) {
+      throw new NotFoundException('مزود الخدمة غير موجود.');
+    }
+    const provider = await this.providerModel.findById(id).exec();
+    if (!provider) {
+      throw new NotFoundException('مزود الخدمة غير موجود.');
+    }
+
+    const [categories, products, mappings] = await Promise.all([
+      this.categoryModel
+        .find({ providerId: provider._id })
+        .sort({ isDefault: 1, name: 1 })
+        .exec(),
+      this.providerProductModel
+        .find({ providerId: provider._id })
+        .sort({ categoryName: 1, name: 1 })
+        .exec(),
+      this.mappingModel.find({ providerId: provider._id }).exec(),
+    ]);
+
+    const mappingByExternalId = new Map<
+      string,
+      ProductProviderMappingDocument
+    >();
+    for (const m of mappings) {
+      if (m.externalProductId) {
+        mappingByExternalId.set(m.externalProductId, m);
+      }
+    }
+
+    return {
+      providerId: provider._id.toString(),
+      providerName: provider.name,
+      lastCatalogFetchAt: provider.lastCatalogFetchAt,
+      lastSyncedAt: provider.lastSyncedAt,
+      syncStatus: provider.syncStatus,
+      syncError: provider.syncError,
+      autoSyncEnabled: provider.autoSyncEnabled,
+      lastSyncStats: provider.lastSyncStats,
+      categories: categories.map((c) => ({
+        id: c._id.toString(),
+        externalCategoryId: c.externalCategoryId,
+        name: c.name,
+        productCount: c.productCount,
+        isDefault: c.isDefault,
+        lastFetchedAt: c.lastFetchedAt,
+      })),
+      products: products.map((p) => {
+        const mapping = mappingByExternalId.get(p.externalId);
+        return {
+          id: p._id.toString(),
+          externalId: p.externalId,
+          name: p.name,
+          categoryId: p.categoryId,
+          categoryLabel: p.categoryName,
+          costPrice: p.costPrice,
+          price: p.costPrice,
+          currency: p.currency,
+          availability: p.availability,
+          available: p.availability !== 'unavailable',
+          params: p.params,
+          lastFetchedAt: p.lastFetchedAt,
+          lastSyncedAt: p.lastSyncedAt,
+          addedToStore: Boolean(mapping),
+          mappingId: mapping ? mapping._id.toString() : null,
+          storeProductId: mapping ? mapping.productId : null,
+          profitMarginPct: mapping ? mapping.profitMarginPct : null,
+          calculatedSellPrice: mapping ? mapping.calculatedSellPrice : null,
+          isAvailableForPurchase: mapping
+            ? mapping.isAvailableForPurchase
+            : p.availability !== 'unavailable',
+        };
+      }),
+    };
+  }
+
+  /**
+   * Adds a cached ProviderProduct to the Store with independent Profit Margin %.
+   * Prevents duplicate additions of the same provider product.
+   */
+  async addProviderProductToStore(
+    providerId: string,
+    input: {
+      externalProductId: string;
+      profitMarginPct: number;
+      name?: string;
+      sectionId?: string;
+      description?: string;
+    },
+    admin: AuthenticatedAdminContext,
+    meta: RequestMeta,
+  ) {
+    if (!Types.ObjectId.isValid(providerId)) {
+      throw new NotFoundException('مزود الخدمة غير موجود.');
+    }
+    const provider = await this.providerModel.findById(providerId).exec();
+    if (!provider) {
+      throw new NotFoundException('مزود الخدمة غير موجود.');
+    }
+
+    const providerProduct = await this.providerProductModel
+      .findOne({
+        providerId: provider._id,
+        externalId: input.externalProductId.trim(),
+      })
+      .exec();
+
+    if (!providerProduct) {
+      throw new NotFoundException(
+        'منتج المزود غير موجود في الكتالوج المحلي. يرجى جلب المنتجات أولاً.',
+      );
+    }
+
+    const existingMapping = await this.mappingModel
+      .findOne({
+        providerId: provider._id,
+        externalProductId: providerProduct.externalId,
+      })
+      .exec();
+
+    if (existingMapping) {
+      throw new ConflictException(
+        `هذا المنتج مضاف بالفعل إلى المتجر (معرف المتجر: ${existingMapping.productId}).`,
+      );
+    }
+
+    const sellPrice = calculateSellingPrice(
+      providerProduct.costPrice,
+      input.profitMarginPct,
+    );
+    const isAvailableForPurchase =
+      providerProduct.availability !== 'unavailable';
+
+    const storeProduct = await this.storeProductModel.create({
+      name: input.name?.trim() || providerProduct.name,
+      sectionId: input.sectionId?.trim() || providerProduct.categoryId,
+      sku: `${provider.code}-${providerProduct.externalId}`,
+      description: input.description?.trim() || '',
+      providerId: provider._id,
+      providerProductId: providerProduct._id,
+      externalProductId: providerProduct.externalId,
+      providerCategoryName: providerProduct.categoryName,
+      costPrice: providerProduct.costPrice,
+      profitMarginPct: input.profitMarginPct,
+      sellPrice,
+      currency: providerProduct.currency,
+      availability: providerProduct.availability,
+      isAvailableForPurchase,
+      isActive: true,
+      lastSyncedAt: new Date(),
+    });
+
+    const mapping = await this.mappingModel.create({
+      productId: storeProduct._id.toString(),
+      productName: storeProduct.name,
+      sectionId: storeProduct.sectionId,
+      providerId: provider._id,
+      providerProductId: providerProduct._id,
+      externalProductId: providerProduct.externalId,
+      providerCategoryName: providerProduct.categoryName,
+      providerCost: providerProduct.costPrice,
+      profitMarginPct: input.profitMarginPct,
+      calculatedSellPrice: sellPrice,
+      availability: providerProduct.availability,
+      isAvailableForPurchase,
+      lastSyncedAt: new Date(),
+      role: 'primary',
+      priority: 1,
+      isEnabled: true,
+      mappingStatus: 'mapped',
+    });
+
+    await this.auditLogsService.record({
+      actorId: admin.id,
+      actorEmail: admin.email,
+      module: 'مزودو الخدمات',
+      action: 'إضافة منتج مزود إلى المتجر',
+      entityId: storeProduct._id.toString(),
+      summary: `تمت إضافة (${storeProduct.name}) للمتجر بتكلفة ${providerProduct.costPrice} وهامش ربح ${input.profitMarginPct}% وسعر بيع ${sellPrice}.`,
+      result: 'success',
+      ...meta,
+    });
+
+    return {
+      storeProduct: {
+        id: storeProduct._id.toString(),
+        name: storeProduct.name,
+        sectionId: storeProduct.sectionId,
+        providerId: provider._id.toString(),
+        providerName: provider.name,
+        externalProductId: storeProduct.externalProductId,
+        providerCategoryName: storeProduct.providerCategoryName,
+        costPrice: storeProduct.costPrice,
+        profitMarginPct: storeProduct.profitMarginPct,
+        sellPrice: storeProduct.sellPrice,
+        currency: storeProduct.currency,
+        availability: storeProduct.availability,
+        isAvailableForPurchase: storeProduct.isAvailableForPurchase,
+        lastSyncedAt: storeProduct.lastSyncedAt,
+      },
+      mappingId: mapping._id.toString(),
+    };
+  }
+
+  /**
+   * Updates Profit Margin % for a store product mapping and immediately recalculates Selling Price.
+   */
+  async updateMappingProfitMargin(
+    mappingId: string,
+    profitMarginPct: number,
+    admin: AuthenticatedAdminContext,
+    meta: RequestMeta,
+  ) {
+    if (!Types.ObjectId.isValid(mappingId)) {
+      throw new NotFoundException('ربط المنتج غير موجود.');
+    }
+    const mapping = await this.mappingModel.findById(mappingId).exec();
+    if (!mapping) {
+      throw new NotFoundException('ربط المنتج غير موجود.');
+    }
+
+    const oldSellPrice = mapping.calculatedSellPrice;
+    const newSellPrice = calculateSellingPrice(
+      mapping.providerCost,
+      profitMarginPct,
+    );
+
+    mapping.profitMarginPct = profitMarginPct;
+    mapping.calculatedSellPrice = newSellPrice;
+    await mapping.save();
+
+    if (Types.ObjectId.isValid(mapping.productId)) {
+      await this.storeProductModel
+        .updateOne(
+          { _id: new Types.ObjectId(mapping.productId) },
+          {
+            $set: {
+              profitMarginPct,
+              sellPrice: newSellPrice,
+            },
+          },
+        )
+        .exec();
+    }
+
+    await this.auditLogsService.record({
+      actorId: admin.id,
+      actorEmail: admin.email,
+      module: 'مزودو الخدمات',
+      action: 'تعديل نسبة ربح المنتج',
+      entityId: mapping._id.toString(),
+      summary: `تعديل نسبة ربح (${mapping.productName}) إلى ${profitMarginPct}% (سعر البيع: ${oldSellPrice} -> ${newSellPrice}).`,
+      result: 'success',
+      ...meta,
+    });
+
+    return {
+      mappingId: mapping._id.toString(),
+      productId: mapping.productId,
+      providerCost: mapping.providerCost,
+      profitMarginPct: mapping.profitMarginPct,
+      calculatedSellPrice: mapping.calculatedSellPrice,
+    };
+  }
+
+  async listStoreProducts(providerId?: string) {
+    const filter: Record<string, unknown> = {};
+    if (providerId) {
+      if (!Types.ObjectId.isValid(providerId)) {
+        throw new NotFoundException('مزود الخدمة غير موجود.');
+      }
+      filter.providerId = new Types.ObjectId(providerId);
+    }
+
+    const items = await this.storeProductModel
+      .find(filter)
+      .sort({ createdAt: -1 })
+      .exec();
+
+    return items.map((p) => ({
+      id: p._id.toString(),
+      name: p.name,
+      sectionId: p.sectionId,
+      sku: p.sku,
+      providerId: p.providerId ? p.providerId.toString() : null,
+      externalProductId: p.externalProductId,
+      providerCategoryName: p.providerCategoryName,
+      costPrice: p.costPrice,
+      profitMarginPct: p.profitMarginPct,
+      sellPrice: p.sellPrice,
+      currency: p.currency,
+      availability: p.availability,
+      isAvailableForPurchase: p.isAvailableForPurchase,
+      isActive: p.isActive,
+      lastSyncedAt: p.lastSyncedAt,
+    }));
+  }
+
+  /**
+   * Prevents purchasing a product whose provider availability is `unavailable`.
+   */
+  async assertProductAvailableForPurchase(productId: string) {
+    if (!Types.ObjectId.isValid(productId)) {
+      throw new NotFoundException('المنتج غير موجود.');
+    }
+    const product = await this.storeProductModel.findById(productId).exec();
+    if (!product) {
+      throw new NotFoundException('المنتج غير موجود.');
+    }
+    if (!product.isActive) {
+      throw new BadRequestException('هذا المنتج غير مفعل حالياً.');
+    }
+    if (
+      product.availability === 'unavailable' ||
+      !product.isAvailableForPurchase
+    ) {
+      throw new BadRequestException(
+        'المنتج غير متاح حالياً لدى المزود ولا يمكن إتمام الشراء.',
+      );
+    }
+    return product;
+  }
+
+  /**
+   * Syncs prices and availability for a single provider with locking, retry policy,
+   * change history logging, and automatic sell-price recalculation preserving profitMarginPct.
+   */
+  async syncProviderPricesAndAvailability(
+    providerId: string,
+    trigger: 'manual' | 'scheduled',
+    admin?: AuthenticatedAdminContext,
+    meta?: RequestMeta,
+  ) {
+    if (!Types.ObjectId.isValid(providerId)) {
+      throw new NotFoundException('مزود الخدمة غير موجود.');
+    }
+    const provider = await this.providerModel.findById(providerId).exec();
+    if (!provider) {
+      throw new NotFoundException('مزود الخدمة غير موجود.');
+    }
+    if (provider.integrationType !== 'api' || provider.adapterType === 'manual') {
+      throw new BadRequestException('المزود اليدوي لا يدعم المزامنة التلقائية.');
+    }
+
+    const lockedProvider = await this.acquireSyncLock(provider._id);
+    if (!lockedProvider) {
+      if (trigger === 'manual') {
+        throw new ConflictException(
+          'عملية مزامنة قيد التنفيذ بالفعل لهذا المزود.',
+        );
+      }
+      return null;
+    }
+
+    const now = new Date();
+    let reviewedCount = 0;
+    let priceChangedCount = 0;
+    let becameUnavailableCount = 0;
+    let becameAvailableCount = 0;
+
+    try {
+      const remoteItems = await this.fetchCatalogWithRetry(lockedProvider);
+      const cachedProducts = await this.providerProductModel
+        .find({ providerId: provider._id })
+        .exec();
+
+      const cachedByExtId = new Map<string, ProviderProductDocument>();
+      for (const cp of cachedProducts) {
+        cachedByExtId.set(cp.externalId, cp);
+      }
+
+      const mappings = await this.mappingModel
+        .find({ providerId: provider._id })
+        .exec();
+      const mappingByExtId = new Map<string, ProductProviderMappingDocument>();
+      for (const m of mappings) {
+        if (m.externalProductId) {
+          mappingByExtId.set(m.externalProductId, m);
+        }
+      }
+
+      for (const item of remoteItems) {
+        if (!item.externalId) continue;
+        reviewedCount += 1;
+
+        const newCost =
+          item.price !== undefined && Number.isFinite(item.price)
+            ? item.price
+            : undefined;
+        const newAvailability = resolveNormalizedAvailability(item);
+        const cat = this.resolveCategoryForItem(item);
+
+        const existingCached = cachedByExtId.get(item.externalId);
+        const linkedMapping = mappingByExtId.get(item.externalId);
+
+        if (!existingCached) {
+          await this.providerProductModel.create({
+            providerId: provider._id,
+            externalId: item.externalId,
+            name: item.name,
+            categoryId: cat.categoryId,
+            categoryName: cat.categoryName,
+            costPrice: newCost ?? 0,
+            currency: item.currency || 'EGP',
+            availability: newAvailability,
+            params: item.params ?? [],
+            raw:
+              item.raw && typeof item.raw === 'object'
+                ? (item.raw as Record<string, unknown>)
+                : null,
+            lastFetchedAt: now,
+            lastSyncedAt: now,
+          });
+          continue;
+        }
+
+        const oldCost = existingCached.costPrice;
+        const oldAvailability = existingCached.availability;
+
+        const priceChanged =
+          newCost !== undefined && Math.abs(newCost - oldCost) > 0.0001;
+        const availabilityChanged =
+          newAvailability !== 'unknown' && newAvailability !== oldAvailability;
+
+        if (priceChanged && newCost !== undefined) {
+          priceChangedCount += 1;
+          existingCached.costPrice = newCost;
+        }
+
+        if (availabilityChanged) {
+          if (newAvailability === 'unavailable') {
+            becameUnavailableCount += 1;
+          } else if (
+            newAvailability === 'available' &&
+            oldAvailability === 'unavailable'
+          ) {
+            becameAvailableCount += 1;
+          }
+          existingCached.availability = newAvailability;
+        }
+
+        existingCached.name = item.name || existingCached.name;
+        existingCached.lastSyncedAt = now;
+        await existingCached.save();
+
+        if (linkedMapping) {
+          let oldSellPrice = linkedMapping.calculatedSellPrice;
+          let newSellPrice = linkedMapping.calculatedSellPrice;
+
+          if (priceChanged && newCost !== undefined) {
+            // Preserve profitMarginPct strictly; recalculate selling price only!
+            newSellPrice = calculateSellingPrice(
+              newCost,
+              linkedMapping.profitMarginPct,
+            );
+            linkedMapping.providerCost = newCost;
+            linkedMapping.calculatedSellPrice = newSellPrice;
+
+            if (Types.ObjectId.isValid(linkedMapping.productId)) {
+              await this.storeProductModel
+                .updateOne(
+                  { _id: new Types.ObjectId(linkedMapping.productId) },
+                  { $set: { costPrice: newCost, sellPrice: newSellPrice, lastSyncedAt: now } },
+                )
+                .exec();
+            }
+
+            await this.changeHistoryModel.create({
+              providerId: provider._id,
+              providerName: provider.name,
+              productId: linkedMapping.productId,
+              providerProductId: existingCached._id,
+              productName: existingCached.name,
+              changeType: 'price_change',
+              oldPrice: oldCost,
+              newPrice: newCost,
+              profitMarginPct: linkedMapping.profitMarginPct,
+              oldSellPrice,
+              newSellPrice,
+              changedAt: now,
+            });
+          }
+
+          if (availabilityChanged) {
+            const isAvailableForPurchase = newAvailability !== 'unavailable';
+            linkedMapping.availability = newAvailability;
+            linkedMapping.isAvailableForPurchase = isAvailableForPurchase;
+
+            if (Types.ObjectId.isValid(linkedMapping.productId)) {
+              await this.storeProductModel
+                .updateOne(
+                  { _id: new Types.ObjectId(linkedMapping.productId) },
+                  {
+                    $set: {
+                      availability: newAvailability,
+                      isAvailableForPurchase,
+                      lastSyncedAt: now,
+                    },
+                  },
+                )
+                .exec();
+            }
+
+            await this.changeHistoryModel.create({
+              providerId: provider._id,
+              providerName: provider.name,
+              productId: linkedMapping.productId,
+              providerProductId: existingCached._id,
+              productName: existingCached.name,
+              changeType: 'availability_change',
+              oldAvailability,
+              newAvailability,
+              changedAt: now,
+            });
+          }
+
+          linkedMapping.lastSyncedAt = now;
+          await linkedMapping.save();
+        } else {
+          // Record history even for unlinked catalog items so admin has full audit trail
+          if (priceChanged && newCost !== undefined) {
+            await this.changeHistoryModel.create({
+              providerId: provider._id,
+              providerName: provider.name,
+              productId: null,
+              providerProductId: existingCached._id,
+              productName: existingCached.name,
+              changeType: 'price_change',
+              oldPrice: oldCost,
+              newPrice: newCost,
+              changedAt: now,
+            });
+          }
+          if (availabilityChanged) {
+            await this.changeHistoryModel.create({
+              providerId: provider._id,
+              providerName: provider.name,
+              productId: null,
+              providerProductId: existingCached._id,
+              productName: existingCached.name,
+              changeType: 'availability_change',
+              oldAvailability,
+              newAvailability,
+              changedAt: now,
+            });
+          }
+        }
+      }
+
+      const stats = {
+        reviewedCount,
+        priceChangedCount,
+        becameUnavailableCount,
+        becameAvailableCount,
+      };
+
+      await this.releaseSyncLock(provider._id, {
+        lastSyncedAt: now,
+        syncStatus: 'success',
+        syncError: null,
+        lastSyncStats: stats,
+      });
+
+      if (admin && meta) {
+        await this.auditLogsService.record({
+          actorId: admin.id,
+          actorEmail: admin.email,
+          module: 'مزودو الخدمات',
+          action: 'مزامنة أسعار وتوفر المنتجات',
+          entityId: provider._id.toString(),
+          summary: `مزامنة (${provider.name}): مراجعة ${reviewedCount}، تغير سعر ${priceChangedCount}، غير متاح ${becameUnavailableCount}، عاد للتوفر ${becameAvailableCount}.`,
+          result: 'success',
+          ...meta,
+        });
+      }
+
+      return {
+        providerId: provider._id.toString(),
+        lastSyncedAt: now,
+        syncStatus: 'success' as const,
+        stats,
+      };
+    } catch (err) {
+      // IMPORTANT: Never mark products unavailable on connection/provider failure!
+      const msg =
+        err instanceof Error ? err.message : 'فشلت عملية المزامنة مع المزود.';
+      this.logger.warn(`Sync failed for provider [${provider.code}]: ${msg}`);
+      await this.releaseSyncLock(provider._id, {
+        syncStatus: 'failed',
+        syncError: msg,
+      });
+
+      if (trigger === 'manual') {
+        if (err instanceof ProviderAdapterError) {
+          const status =
+            err.statusCode && err.statusCode >= 400 && err.statusCode < 600
+              ? err.statusCode
+              : 502;
+          throw new HttpException(err.message, status);
+        }
+        throw err;
+      }
+
+      return {
+        providerId: provider._id.toString(),
+        syncStatus: 'failed' as const,
+        error: msg,
+      };
+    }
+  }
+
+  async syncAllActiveProviders() {
+    const candidates = await this.providerModel
+      .find({
+        status: 'active',
+        integrationType: 'api',
+      })
+      .exec();
+
+    const activeProviders = candidates.filter(
+      (p) => p.adapterType !== 'manual' && p.autoSyncEnabled !== false,
+    );
+
+    const results: unknown[] = [];
+    for (const p of activeProviders) {
+      try {
+        const res = await this.syncProviderPricesAndAvailability(
+          p._id.toString(),
+          'scheduled',
+        );
+        if (res) results.push(res);
+      } catch (err) {
+        this.logger.error(
+          `Scheduled sync error for provider ${p.code}: ${err instanceof Error ? err.message : 'unknown'}`,
+        );
+      }
+    }
+    return results;
+  }
+
+  async updateSyncSettings(
+    providerId: string,
+    autoSyncEnabled: boolean,
+    admin: AuthenticatedAdminContext,
+    meta: RequestMeta,
+  ) {
+    if (!Types.ObjectId.isValid(providerId)) {
+      throw new NotFoundException('مزود الخدمة غير موجود.');
+    }
+    const provider = await this.providerModel
+      .findByIdAndUpdate(
+        providerId,
+        { $set: { autoSyncEnabled } },
+        { new: true },
+      )
+      .exec();
+    if (!provider) {
+      throw new NotFoundException('مزود الخدمة غير موجود.');
+    }
+
+    await this.auditLogsService.record({
+      actorId: admin.id,
+      actorEmail: admin.email,
+      module: 'مزودو الخدمات',
+      action: 'تحديث إعدادات المزامنة التلقائية',
+      entityId: provider._id.toString(),
+      summary: `تم ${autoSyncEnabled ? 'تفعيل' : 'إيقاف'} المزامنة التلقائية للمزود (${provider.name}).`,
+      result: 'success',
+      ...meta,
+    });
+
+    return {
+      providerId: provider._id.toString(),
+      autoSyncEnabled: provider.autoSyncEnabled,
+    };
+  }
+
+  async getChangeHistory(filters?: {
+    providerId?: string;
+    changeType?: string;
+    limit?: number;
+  }) {
+    const query: Record<string, unknown> = {};
+    if (filters?.providerId && Types.ObjectId.isValid(filters.providerId)) {
+      query.providerId = new Types.ObjectId(filters.providerId);
+    }
+    if (
+      filters?.changeType === 'price_change' ||
+      filters?.changeType === 'availability_change'
+    ) {
+      query.changeType = filters.changeType;
+    }
+    const limit = Math.min(Math.max(filters?.limit ?? 100, 1), 300);
+
+    const records = await this.changeHistoryModel
+      .find(query)
+      .sort({ changedAt: -1 })
+      .limit(limit)
+      .exec();
+
+    return records.map((r) => ({
+      id: r._id.toString(),
+      providerId: r.providerId.toString(),
+      providerName: r.providerName,
+      productId: r.productId,
+      providerProductId: r.providerProductId.toString(),
+      productName: r.productName,
+      changeType: r.changeType,
+      oldPrice: r.oldPrice,
+      newPrice: r.newPrice,
+      profitMarginPct: r.profitMarginPct,
+      oldSellPrice: r.oldSellPrice,
+      newSellPrice: r.newSellPrice,
+      oldAvailability: r.oldAvailability,
+      newAvailability: r.newAvailability,
+      changedAt: r.changedAt,
+    }));
+  }
+}

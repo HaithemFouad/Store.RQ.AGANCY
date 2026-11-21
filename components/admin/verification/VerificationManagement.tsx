@@ -1,148 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AdminPageSkeleton } from "@/components/admin/AdminStateFeedback";
+import {
+  AdminCustomersApiError,
+  fetchAdminKycRequestsApi,
+  reviewAdminKycRequestApi,
+} from "@/lib/api/admin-customers";
+import type { CustomerKycRequest } from "@/lib/types/customers";
 
-type KycStatus = "pending" | "approved" | "rejected" | "needs_resubmit";
-type DocumentType = "national_id" | "passport" | "driver_license";
-
-interface KycRequest {
-  id: string;
-  customerId: string;
-  customerName: string;
-  email: string;
-  phone: string;
-  docType: DocumentType;
-  idNumber: string;
-  country: string;
-  submittedAt: string;
-  status: KycStatus;
-  reviewedBy?: string;
-  reviewedAt?: string;
-  rejectionReason?: string;
-  frontPreviewSvg: string;
-  selfiePreviewSvg: string;
-}
-
-const KYC_STORAGE_KEY = "rokn_admin_kyc_requests_v1";
-
-function buildKycSvg(title: string, holder: string, idNum: string, accent: string) {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 380" width="640" height="380">
-    <rect width="640" height="380" rx="24" fill="#100f24" />
-    <rect x="16" y="16" width="608" height="348" rx="18" fill="none" stroke="${accent}" stroke-opacity="0.45" stroke-width="2" />
-    <text x="600" y="62" fill="${accent}" font-family="sans-serif" font-size="22" font-weight="bold" text-anchor="end">${title}</text>
-    <rect x="440" y="96" width="150" height="180" rx="14" fill="#1b1938" stroke="#3b3766" stroke-width="2" />
-    <circle cx="515" cy="155" r="32" fill="#3b3766" />
-    <path d="M465 246 C465 208 565 208 565 246" fill="#3b3766" />
-    <text x="410" y="135" fill="#9e9cb0" font-family="sans-serif" font-size="16" text-anchor="end">الاسم الكامل</text>
-    <text x="410" y="165" fill="#ffffff" font-family="sans-serif" font-size="22" font-weight="bold" text-anchor="end">${holder}</text>
-    <text x="410" y="215" fill="#9e9cb0" font-family="sans-serif" font-size="16" text-anchor="end">رقم الوثيقة</text>
-    <text x="410" y="248" fill="${accent}" font-family="monospace" font-size="24" font-weight="bold" text-anchor="end">${idNum}</text>
-    <text x="410" y="315" fill="#00d66c" font-family="monospace" font-size="14" text-anchor="end">ROKN KYC VERIFICATION PREVIEW</text>
-  </svg>`;
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-}
-
-const INITIAL_KYC_REQUESTS: KycRequest[] = [
-  {
-    id: "KYC-2026-301",
-    customerId: "CUS-105",
-    customerName: "كريم عادل النجار",
-    email: "karim.adel@roknrawqan.com",
-    phone: "01288776655",
-    docType: "national_id",
-    idNumber: "29805142101489",
-    country: "مصر (Egypt)",
-    submittedAt: "2026-11-18T21:25:00.000Z",
-    status: "pending",
-    frontPreviewSvg: buildKycSvg(
-      "بطاقة الرقم القومي - مصر",
-      "كريم عادل النجار",
-      "29805142101489",
-      "#ffc400"
-    ),
-    selfiePreviewSvg: buildKycSvg(
-      "صورة التحقق الحي (Selfie)",
-      "كريم عادل النجار",
-      "LIVE-MATCH-OK",
-      "#00d66c"
-    ),
-  },
-  {
-    id: "KYC-2026-302",
-    customerId: "CUS-1091",
-    customerName: "يوسف إبراهيم علام",
-    email: "youssef.allam@roknrawqan.com",
-    phone: "01055443322",
-    docType: "passport",
-    idNumber: "A19482736",
-    country: "السعودية (Saudi Arabia)",
-    submittedAt: "2026-11-18T19:10:00.000Z",
-    status: "pending",
-    frontPreviewSvg: buildKycSvg(
-      "جواز سفر رسمي (Passport)",
-      "يوسف إبراهيم علام",
-      "A19482736",
-      "#a855f7"
-    ),
-    selfiePreviewSvg: buildKycSvg(
-      "صورة التحقق الحي (Selfie)",
-      "يوسف إبراهيم علام",
-      "LIVE-MATCH-OK",
-      "#00d66c"
-    ),
-  },
-  {
-    id: "KYC-2026-303",
-    customerId: "CUS-1095",
-    customerName: "نوران حسام فؤاد",
-    email: "noran.fouad@roknrawqan.com",
-    phone: "01199887744",
-    docType: "driver_license",
-    idNumber: "DL-49201847",
-    country: "الإمارات (UAE)",
-    submittedAt: "2026-11-18T17:45:00.000Z",
-    status: "pending",
-    frontPreviewSvg: buildKycSvg(
-      "رخصة قيادة رسمية",
-      "نوران حسام فؤاد",
-      "DL-49201847",
-      "#38bdf8"
-    ),
-    selfiePreviewSvg: buildKycSvg(
-      "صورة التحقق الحي (Selfie)",
-      "نوران حسام فؤاد",
-      "LIVE-MATCH-OK",
-      "#00d66c"
-    ),
-  },
-  {
-    id: "KYC-2026-298",
-    customerId: "CUS-101",
-    customerName: "أحمد خليل المنصوري",
-    email: "ahmed.khalil@roknrawqan.com",
-    phone: "01012345678",
-    docType: "national_id",
-    idNumber: "29501120102211",
-    country: "مصر (Egypt)",
-    submittedAt: "2026-11-16T12:00:00.000Z",
-    status: "approved",
-    reviewedBy: "م. أحمد الشامي",
-    reviewedAt: "2026-11-16T12:30:00.000Z",
-    frontPreviewSvg: buildKycSvg(
-      "بطاقة الرقم القومي - مصر",
-      "أحمد خليل المنصوري",
-      "29501120102211",
-      "#00d66c"
-    ),
-    selfiePreviewSvg: buildKycSvg(
-      "صورة التحقق الحي (Selfie)",
-      "أحمد خليل المنصوري",
-      "VERIFIED",
-      "#00d66c"
-    ),
-  },
-];
+type KycStatus = CustomerKycRequest["status"];
+type DocumentType = CustomerKycRequest["docType"];
 
 const DOC_TYPE_LABELS: Record<DocumentType, string> = {
   national_id: "بطاقة هوية وطنية / رقم قومي",
@@ -172,10 +40,12 @@ function getBadgeStyle(status: KycStatus) {
 
 export function VerificationManagement() {
   const [initialLoading, setInitialLoading] = useState(true);
-  const [requests, setRequests] = useState<KycRequest[]>(INITIAL_KYC_REQUESTS);
+  const [requests, setRequests] = useState<CustomerKycRequest[]>([]);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | KycStatus>("all");
-  const [selected, setSelected] = useState<KycRequest | null>(null);
+  const [selected, setSelected] = useState<CustomerKycRequest | null>(null);
   const [rejectReason, setRejectReason] = useState(
     "صورة الوثيقة غير واضحة أو منتهية الصلاحية"
   );
@@ -189,70 +59,71 @@ export function VerificationManagement() {
     setTimeout(() => setToast(null), 3500);
   };
 
-  useEffect(() => {
+  const loadRequests = useCallback(async () => {
+    setErrorMessage(null);
     try {
-      const raw = window.localStorage.getItem(KYC_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as KycRequest[];
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setRequests(parsed);
-        }
-      }
-    } catch {
-      // ignore
+      const items = await fetchAdminKycRequestsApi();
+      setRequests(items);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof AdminCustomersApiError || err instanceof Error
+          ? err.message
+          : "تعذر تحميل طلبات التوثيق من الخادم."
+      );
     } finally {
       setInitialLoading(false);
     }
   }, []);
 
-  const persist = (next: KycRequest[]) => {
-    setRequests(next);
-    try {
-      window.localStorage.setItem(KYC_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // ignore
-    }
-  };
+  useEffect(() => {
+    void loadRequests();
+  }, [loadRequests]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return requests.filter((r) => {
       if (statusFilter !== "all" && r.status !== statusFilter) return false;
       if (q) {
-        const hay = `${r.id} ${r.customerName} ${r.customerId} ${r.idNumber} ${r.country}`.toLowerCase();
+        const hay = `${r.id} ${r.customerName} ${r.customerCode} ${r.customerId} ${r.idNumber} ${r.country}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
   }, [requests, query, statusFilter]);
 
-  const handleDecision = (id: string, nextStatus: KycStatus) => {
-    const nowIso = new Date().toISOString();
-    const updated = requests.map((r) =>
-      r.id === id
-        ? {
-            ...r,
-            status: nextStatus,
-            reviewedBy: "م. أحمد الشامي",
-            reviewedAt: nowIso,
-            rejectionReason:
-              nextStatus === "rejected" || nextStatus === "needs_resubmit"
-                ? rejectReason.trim()
-                : undefined,
-          }
-        : r
-    );
-    persist(updated);
-    const refreshed = updated.find((r) => r.id === id) || null;
-    setSelected(refreshed);
-    notify(
-      "success",
-      nextStatus === "approved"
-        ? "تم اعتماد توثيق الهوية وتفعيل شارة KYC للعميل"
-        : nextStatus === "needs_resubmit"
-          ? "تم إرسال طلب إعادة تصوير الوثيقة للعميل"
-          : "تم رفض طلب التوثيق وحفظ السبب"
-    );
+  const handleDecision = async (
+    id: string,
+    nextStatus: "approved" | "rejected" | "needs_resubmit"
+  ) => {
+    setSubmitting(true);
+    try {
+      await reviewAdminKycRequestApi(
+        id,
+        nextStatus,
+        nextStatus === "rejected" || nextStatus === "needs_resubmit"
+          ? rejectReason.trim()
+          : undefined
+      );
+      await loadRequests();
+      setSelected(null);
+      notify(
+        "success",
+        nextStatus === "approved"
+          ? "تم اعتماد توثيق الهوية وتفعيل شارة KYC للعميل"
+          : nextStatus === "needs_resubmit"
+            ? "تم إرسال طلب إعادة تصوير الوثيقة للعميل"
+            : "تم رفض طلب التوثيق وحفظ السبب"
+      );
+    } catch (err) {
+      notify(
+        "error",
+        err instanceof AdminCustomersApiError || err instanceof Error
+          ? err.message
+          : "تعذر حفظ قرار المراجعة."
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const pendingCount = requests.filter((r) => r.status === "pending").length;
@@ -512,24 +383,36 @@ export function VerificationManagement() {
                 <span className="text-xs font-bold text-on-surface block">
                   الوجه الأمامي للوثيقة الرسمية
                 </span>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={selected.frontPreviewSvg}
-                  alt="الوثيقة الرسمية"
-                  className="w-full rounded-xl border border-white/10"
-                />
+                {selected.frontImageUrl ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    src={selected.frontImageUrl}
+                    alt="الوثيقة الرسمية"
+                    className="w-full rounded-xl border border-white/10"
+                  />
+                ) : (
+                  <div className="p-6 rounded-xl bg-surface-container text-center text-xs text-secondary">
+                    لا توجد صورة مرفقة للوثيقة
+                  </div>
+                )}
               </div>
 
               <div className="rounded-2xl bg-surface-container-low border border-surface-container-highest/50 p-3 space-y-2">
                 <span className="text-xs font-bold text-on-surface block">
                   صورة التحقق الحي (Selfie مع الوثيقة)
                 </span>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={selected.selfiePreviewSvg}
-                  alt="التحقق الحي"
-                  className="w-full rounded-xl border border-white/10"
-                />
+                {selected.selfieImageUrl ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    src={selected.selfieImageUrl}
+                    alt="التحقق الحي"
+                    className="w-full rounded-xl border border-white/10"
+                  />
+                ) : (
+                  <div className="p-6 rounded-xl bg-surface-container text-center text-xs text-secondary">
+                    لا توجد صورة تحقق حي مرفقة
+                  </div>
+                )}
               </div>
             </div>
 

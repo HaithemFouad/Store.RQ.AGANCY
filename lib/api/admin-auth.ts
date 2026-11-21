@@ -1,3 +1,11 @@
+import {
+  adminFetch,
+  type AdminFetchOptions,
+  notifyAdminLoggedIn,
+  notifyAdminLoggedOut,
+  parseApiErrorMessage,
+} from "@/lib/api/admin-client";
+
 export interface AuthenticatedAdminRole {
   id: string;
   code: string;
@@ -26,66 +34,15 @@ export class AdminApiError extends Error {
   }
 }
 
-const API_BASE_URL = (
-  process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:4000/api/v1"
-).replace(/\/+$/, "");
-
-function readCookie(name: string): string | null {
-  if (typeof document === "undefined") return null;
-  const parts = document.cookie.split(";").map((part) => part.trim());
-  for (const part of parts) {
-    if (part.startsWith(`${name}=`)) {
-      return decodeURIComponent(part.slice(name.length + 1));
-    }
-  }
-  return null;
-}
-
-async function parseErrorMessage(response: Response): Promise<string> {
-  try {
-    const body = (await response.json()) as {
-      message?: string | string[];
-    };
-    if (Array.isArray(body.message) && body.message.length > 0) {
-      return body.message[0];
-    }
-    if (typeof body.message === "string" && body.message.trim()) {
-      return body.message;
-    }
-  } catch {
-    // ignore JSON parse errors
-  }
-  return "تعذر إتمام الطلب. يرجى المحاولة مرة أخرى.";
-}
-
 async function adminAuthRequest<T>(
   path: string,
-  init: RequestInit = {}
+  init: RequestInit = {},
+  options: AdminFetchOptions = {}
 ): Promise<T> {
-  const method = (init.method || "GET").toUpperCase();
-  const headers = new Headers(init.headers);
-
-  if (!headers.has("Content-Type") && init.body) {
-    headers.set("Content-Type", "application/json");
-  }
-
-  if (method !== "GET" && method !== "HEAD") {
-    const csrfToken = readCookie("rq_admin_csrf");
-    if (csrfToken) {
-      headers.set("X-CSRF-Token", csrfToken);
-    }
-  }
-
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...init,
-    method,
-    headers,
-    credentials: "include",
-    cache: "no-store",
-  });
+  const response = await adminFetch(path, init, options);
 
   if (!response.ok) {
-    const message = await parseErrorMessage(response);
+    const message = await parseApiErrorMessage(response);
     throw new AdminApiError(message, response.status);
   }
 
@@ -97,16 +54,26 @@ export async function adminLoginApi(payload: {
   password: string;
   rememberMe: boolean;
 }): Promise<{ admin: AuthenticatedAdmin }> {
-  return adminAuthRequest<{ admin: AuthenticatedAdmin }>("/admin/auth/login", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+  const res = await adminAuthRequest<{ admin: AuthenticatedAdmin }>(
+    "/admin/auth/login",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    { skipAuthRefresh: true, skipAutoLogout: true }
+  );
+  notifyAdminLoggedIn();
+  return res;
 }
 
-export async function adminMeApi(): Promise<{ admin: AuthenticatedAdmin }> {
-  return adminAuthRequest<{ admin: AuthenticatedAdmin }>("/admin/auth/me", {
-    method: "GET",
-  });
+export async function adminMeApi(
+  options?: AdminFetchOptions
+): Promise<{ admin: AuthenticatedAdmin }> {
+  return adminAuthRequest<{ admin: AuthenticatedAdmin }>(
+    "/admin/auth/me",
+    { method: "GET" },
+    options
+  );
 }
 
 export async function adminRefreshApi(): Promise<{
@@ -114,26 +81,34 @@ export async function adminRefreshApi(): Promise<{
 }> {
   return adminAuthRequest<{ admin: AuthenticatedAdmin }>(
     "/admin/auth/refresh",
-    {
-      method: "POST",
-    }
+    { method: "POST" },
+    { skipAuthRefresh: true, skipAutoLogout: true }
   );
 }
 
 export async function adminLogoutApi(): Promise<{ message: string }> {
-  return adminAuthRequest<{ message: string }>("/admin/auth/logout", {
-    method: "POST",
-  });
+  try {
+    return await adminAuthRequest<{ message: string }>(
+      "/admin/auth/logout",
+      { method: "POST" },
+      { skipAuthRefresh: true, skipAutoLogout: true }
+    );
+  } finally {
+    notifyAdminLoggedOut();
+  }
 }
 
 export async function adminLogoutAllApi(): Promise<{
   message: string;
   revokedCount: number;
 }> {
-  return adminAuthRequest<{ message: string; revokedCount: number }>(
-    "/admin/auth/logout-all",
-    {
-      method: "POST",
-    }
-  );
+  try {
+    return await adminAuthRequest<{ message: string; revokedCount: number }>(
+      "/admin/auth/logout-all",
+      { method: "POST" },
+      { skipAuthRefresh: true, skipAutoLogout: true }
+    );
+  } finally {
+    notifyAdminLoggedOut();
+  }
 }

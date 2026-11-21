@@ -58,6 +58,8 @@ describe('Admin Authentication & Session Security (e2e)', () => {
       'mongodb://127.0.0.1:27017/rokon_rawqan_store_test';
     process.env.JWT_ACCESS_SECRET =
       'test-jwt-secret-that-is-at-least-32-characters-long';
+    process.env.PROVIDER_ENCRYPTION_KEY =
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     process.env.NODE_ENV = 'test';
     process.env.CORS_ORIGINS = 'http://localhost:3000';
     process.env.THROTTLE_LIMIT = '1000';

@@ -111,20 +111,14 @@ export class AdminDashboardApiError extends Error {
   }
 }
 
-const API_BASE_URL = (
-  process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:4000/api/v1"
-).replace(/\/+$/, "");
+import { adminFetch, parseApiErrorMessage } from "@/lib/api/admin-client";
 
 export async function fetchAdminDashboardOverview(
   dateRange: AdminDateRange
 ): Promise<AdminDashboardOverview> {
-  const response = await fetch(
-    `${API_BASE_URL}/admin/dashboard/overview?range=${encodeURIComponent(dateRange)}`,
-    {
-      method: "GET",
-      credentials: "include",
-      cache: "no-store",
-    }
+  const response = await adminFetch(
+    `/admin/dashboard/overview?range=${encodeURIComponent(dateRange)}`,
+    { method: "GET" }
   );
 
   // Analytics endpoint is not yet implemented in Phase 1; return clean empty state.
@@ -133,19 +127,24 @@ export async function fetchAdminDashboardOverview(
   }
 
   if (!response.ok) {
-    let message = "تعذر تحميل بيانات لوحة التحكم من الخادم.";
-    try {
-      const body = (await response.json()) as { message?: string | string[] };
-      if (typeof body.message === "string" && body.message.trim()) {
-        message = body.message;
-      } else if (Array.isArray(body.message) && body.message.length > 0) {
-        message = body.message[0];
-      }
-    } catch {
-      // ignore
-    }
+    const message = await parseApiErrorMessage(
+      response,
+      "تعذر تحميل بيانات لوحة التحكم من الخادم."
+    );
     throw new AdminDashboardApiError(message, response.status);
   }
 
-  return (await response.json()) as AdminDashboardOverview;
+  const data = (await response.json()) as Partial<AdminDashboardOverview>;
+  return {
+    ...EMPTY_DASHBOARD_OVERVIEW,
+    ...data,
+    kpis: {
+      ...EMPTY_DASHBOARD_OVERVIEW.kpis,
+      ...(data.kpis ?? {}),
+    },
+    timeSeriesByGranularity: {
+      ...EMPTY_DASHBOARD_OVERVIEW.timeSeriesByGranularity,
+      ...(data.timeSeriesByGranularity ?? {}),
+    },
+  };
 }

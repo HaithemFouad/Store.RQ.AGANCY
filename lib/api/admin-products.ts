@@ -1,4 +1,9 @@
-import type { StoreProduct, StoreSection } from "@/lib/types/admin-store";
+import { adminFetch, parseApiErrorMessage } from "@/lib/api/admin-client";
+import type {
+  StoreProduct,
+  StoreProductInput,
+  StoreSection,
+} from "@/lib/types/admin-store";
 
 export interface AdminProductsListResponse {
   sections: StoreSection[];
@@ -15,66 +20,14 @@ export class AdminProductsApiError extends Error {
   }
 }
 
-const API_BASE_URL = (
-  process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:4000/api/v1"
-).replace(/\/+$/, "");
-
-function readCookie(name: string): string | null {
-  if (typeof document === "undefined") return null;
-  const parts = document.cookie.split(";").map((part) => part.trim());
-  for (const part of parts) {
-    if (part.startsWith(`${name}=`)) {
-      return decodeURIComponent(part.slice(name.length + 1));
-    }
-  }
-  return null;
-}
-
-async function parseErrorMessage(response: Response): Promise<string> {
-  try {
-    const body = (await response.json()) as {
-      message?: string | string[];
-    };
-    if (Array.isArray(body.message) && body.message.length > 0) {
-      return body.message[0];
-    }
-    if (typeof body.message === "string" && body.message.trim()) {
-      return body.message;
-    }
-  } catch {
-    // ignore JSON parse errors
-  }
-  return "تعذر إتمام الطلب. يرجى المحاولة مرة أخرى.";
-}
-
 async function adminProductsRequest<T>(
   path: string,
   init: RequestInit = {}
 ): Promise<T> {
-  const method = (init.method || "GET").toUpperCase();
-  const headers = new Headers(init.headers);
-
-  if (!headers.has("Content-Type") && init.body) {
-    headers.set("Content-Type", "application/json");
-  }
-
-  if (method !== "GET" && method !== "HEAD") {
-    const csrfToken = readCookie("rq_admin_csrf");
-    if (csrfToken) {
-      headers.set("X-CSRF-Token", csrfToken);
-    }
-  }
-
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...init,
-    method,
-    headers,
-    credentials: "include",
-    cache: "no-store",
-  });
+  const response = await adminFetch(path, init);
 
   if (!response.ok) {
-    const message = await parseErrorMessage(response);
+    const message = await parseApiErrorMessage(response);
     throw new AdminProductsApiError(message, response.status);
   }
 
@@ -145,4 +98,62 @@ export async function deleteOrArchiveAdminProductApi(
       method: "DELETE",
     }
   );
+}
+
+export async function fetchAdminSectionProductsApi(
+  sectionId: string
+): Promise<StoreProduct[]> {
+  const res = await adminProductsRequest<{ products: StoreProduct[] }>(
+    `/admin/products?sectionId=${encodeURIComponent(sectionId)}`,
+    { method: "GET" }
+  );
+  return res.products ?? [];
+}
+
+export async function fetchAdminProductByIdApi(
+  productId: string
+): Promise<StoreProduct | null> {
+  try {
+    const res = await adminProductsRequest<{ product: StoreProduct }>(
+      `/admin/products/${encodeURIComponent(productId)}`,
+      { method: "GET" }
+    );
+    return res.product ?? null;
+  } catch (err) {
+    if (err instanceof AdminProductsApiError && err.statusCode === 404) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function createAdminProductApi(
+  sectionId: string,
+  input: StoreProductInput
+): Promise<StoreProduct> {
+  const res = await adminProductsRequest<{ product: StoreProduct }>(
+    "/admin/products",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        sectionId,
+        ...input,
+      }),
+    }
+  );
+  return res.product;
+}
+
+export async function updateAdminProductApi(
+  productId: string,
+  input: Partial<StoreProductInput> & { sectionId?: string }
+): Promise<StoreProduct> {
+  const res = await adminProductsRequest<{ product: StoreProduct }>(
+    `/admin/products/${encodeURIComponent(productId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }
+  );
+  return res.product;
 }

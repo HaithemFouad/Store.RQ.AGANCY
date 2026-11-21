@@ -4,6 +4,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  Matches,
   Min,
   MinLength,
   validateSync,
@@ -28,6 +29,13 @@ class EnvironmentVariables {
     message: 'JWT_ACCESS_SECRET must be at least 32 characters long.',
   })
   JWT_ACCESS_SECRET!: string;
+
+  @IsString()
+  @Matches(/^[0-9a-fA-F]{64}$/, {
+    message:
+      'PROVIDER_ENCRYPTION_KEY must be a valid 64-character hex string (32 bytes for AES-256-GCM).',
+  })
+  PROVIDER_ENCRYPTION_KEY!: string;
 
   @IsOptional()
   @IsString()

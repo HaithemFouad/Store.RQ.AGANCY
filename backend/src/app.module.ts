@@ -9,7 +9,11 @@ import { HealthModule } from './health/health.module';
 import { AdminsModule } from './modules/admins/admins.module';
 import { AuditLogsModule } from './modules/audit-logs/audit-logs.module';
 import { AuthModule } from './modules/auth/auth.module';
+import { CustomersModule } from './modules/customers/customers.module';
+import { PaymentMethodsModule } from './modules/payment-methods/payment-methods.module';
+import { ProvidersModule } from './modules/providers/providers.module';
 import { RolesModule } from './modules/roles/roles.module';
+import { StoreModule } from './modules/store/store.module';
 
 @Module({
   imports: [
@@ -33,6 +37,10 @@ import { RolesModule } from './modules/roles/roles.module';
     AdminsModule,
     AuditLogsModule,
     AuthModule,
+    CustomersModule,
+    PaymentMethodsModule,
+    ProvidersModule,
+    StoreModule,
     HealthModule,
   ],
   providers: [

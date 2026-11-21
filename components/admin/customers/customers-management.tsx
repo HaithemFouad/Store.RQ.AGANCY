@@ -4,44 +4,42 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AdminPageSkeleton } from "@/components/admin/AdminStateFeedback";
 import {
-  addCustomerNote,
-  addRestriction,
-  createCustomer,
+  addAdminCustomerNoteApi,
+  addAdminCustomerRestrictionApi,
+  AdminCustomersApiError,
+  createAdminCustomerApi,
   customerRoleLabels,
   customerStatusLabels,
-  deleteCustomerNote,
-  deleteSegment,
-  getCustomerActivity,
-  getCustomerById,
-  getCustomerNotes,
-  getCustomerOrders,
-  getCustomerRestrictions,
-  getCustomers,
-  getCustomerStats,
-  getEffectiveCustomerProductDiscounts,
-  getSegments,
-  getStoreProductsForDiscountConfig,
+  deleteAdminCustomerNoteApi,
+  deleteAdminCustomerSegmentApi,
+  fetchAdminCustomerDetailApi,
+  fetchAdminCustomersApi,
+  fetchAdminCustomerSegmentsApi,
   orderStatusLabels,
-  regenerateCustomerApiToken,
+  regenerateAdminCustomerApiTokenApi,
   restrictionLabels,
-  saveSegment,
+  saveAdminCustomerSegmentApi,
   segmentTypeLabels,
-  syncCustomersFromBackend,
-  toggleRestriction,
-  updateCustomerApiSettings,
-  updateCustomerRoleAndTier,
-  updateCustomerStatus,
-  updateCustomerWholesaleAndSegments,
-  type CustomerRecord,
-  type CustomerRole,
-  type CustomerSegment,
-  type CustomerStatus,
-  type CustomerTier,
-  type RestrictionType,
-  type SegmentFeatureType,
-  type WholesaleProductDiscount,
-} from "@/lib/data/customers";
-import { syncCatalogFromDatabase } from "@/lib/data/db-sync";
+  toggleAdminCustomerRestrictionApi,
+  updateAdminCustomerApi,
+  updateAdminCustomerApiSettingsApi,
+  updateAdminCustomerRoleTierApi,
+  updateAdminCustomerStatusApi,
+  updateAdminCustomerWholesaleApi,
+} from "@/lib/api/admin-customers";
+import { fetchAdminProductsApi } from "@/lib/api/admin-products";
+import type {
+  CustomerPagination,
+  CustomerRecord,
+  CustomerRole,
+  CustomerSegment,
+  CustomerStats,
+  CustomerStatus,
+  CustomerTier,
+  RestrictionType,
+  SegmentFeatureType,
+  WholesaleProductDiscount,
+} from "@/lib/types/customers";
 
 type CustomersMode =
   | "all"
@@ -170,7 +168,27 @@ function ProductDiscountsSelector({
   value: WholesaleProductDiscount[];
   onChange: (next: WholesaleProductDiscount[]) => void;
 }) {
-  const catalog = getStoreProductsForDiscountConfig();
+  const [catalog, setCatalog] = useState<Array<{ id: string; name: string }>>(
+    []
+  );
+
+  useEffect(() => {
+    let active = true;
+    fetchAdminProductsApi()
+      .then((res) => {
+        if (active) {
+          setCatalog(
+            (res.products ?? []).map((p) => ({ id: p.id, name: p.name }))
+          );
+        }
+      })
+      .catch(() => {
+        // ignore if store products endpoint is unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const toggleProduct = (prod: { id: string; name: string }) => {
     const exists = value.find((x) => x.productId === prod.id);
@@ -284,15 +302,15 @@ function CustomerDetailsView({
   tick: number;
   onMutate: () => void;
 }) {
-  const c = useMemo(() => {
-    void tick;
-    return getCustomerById(id);
-  }, [id, tick]);
-
-  const allSegments = useMemo(() => {
-    void tick;
-    return getSegments();
-  }, [tick]);
+  const [c, setC] = useState<CustomerRecord | null>(null);
+  const [orders, setOrders] = useState<Array<Record<string, unknown>>>([]);
+  const [deposits, setDeposits] = useState<Array<Record<string, unknown>>>([]);
+  const [transactions, setTransactions] = useState<
+    Array<Record<string, unknown>>
+  >([]);
+  const [allSegments, setAllSegments] = useState<CustomerSegment[]>([]);
+  const [loadingDetail, setLoadingDetail] = useState(true);
+  const [revealedToken, setRevealedToken] = useState<string | null>(null);
 
   const [note, setNote] = useState("");
   const [confirmStatus, setConfirmStatus] = useState<CustomerStatus | null>(
@@ -302,12 +320,39 @@ function CustomerDetailsView({
   const [restrictReason, setRestrictReason] = useState("");
 
   // Wholesale Form State inside Customer Profile
-  const [wholesalePct, setWholesalePct] = useState(
-    c?.wholesaleDiscountPercent ?? 0
-  );
+  const [wholesalePct, setWholesalePct] = useState(0);
   const [customDiscounts, setCustomDiscounts] = useState<
     WholesaleProductDiscount[]
-  >(c?.customProductDiscounts || []);
+  >([]);
+
+  const loadDetail = useCallback(async () => {
+    setLoadingDetail(true);
+    try {
+      const [detail, segs] = await Promise.all([
+        fetchAdminCustomerDetailApi(id),
+        fetchAdminCustomerSegmentsApi().catch(() => []),
+      ]);
+      setC(detail.customer);
+      setOrders(detail.orders ?? []);
+      setDeposits(detail.deposits ?? []);
+      setTransactions(detail.transactions ?? []);
+      setAllSegments(segs);
+    } catch (err) {
+      setC(null);
+      notify(
+        "error",
+        err instanceof AdminCustomersApiError || err instanceof Error
+          ? err.message
+          : "تعذر تحميل ملف العميل من الخادم."
+      );
+    } finally {
+      setLoadingDetail(false);
+    }
+  }, [id, notify]);
+
+  useEffect(() => {
+    void loadDetail();
+  }, [loadDetail, tick]);
 
   useEffect(() => {
     if (c) {
@@ -315,6 +360,10 @@ function CustomerDetailsView({
       setCustomDiscounts(c.customProductDiscounts || []);
     }
   }, [c]);
+
+  if (loadingDetail && !c) {
+    return <AdminPageSkeleton variant="detail" />;
+  }
 
   if (!c) {
     return (
@@ -341,30 +390,62 @@ function CustomerDetailsView({
     );
   }
 
-  const orders = getCustomerOrders(c.id);
-  const act = getCustomerActivity(c.id);
-  const effectiveDiscounts = getEffectiveCustomerProductDiscounts(c.id);
+  const act = [
+    ...transactions.map((t) => ({
+      id: `tx-${String(t.id ?? Math.random())}`,
+      description: `${String(t.description ?? "حركة مالية")} (${Number(t.amount ?? 0).toFixed(2)})`,
+      createdAt: String(t.createdAt ?? ""),
+      module: "المحفظة والحركات",
+    })),
+    ...deposits.map((d) => ({
+      id: `dep-${String(d.id ?? Math.random())}`,
+      description: `إيداع ${Number(d.amount ?? 0).toFixed(2)} (${String(d.paymentMethod ?? "")}) - ${String(d.status ?? "")}`,
+      createdAt: String(d.createdAt ?? ""),
+      module: "الإيداعات",
+    })),
+  ];
+  const effectiveDiscounts = c.customProductDiscounts || [];
 
-  const mutateStatus = (status: CustomerStatus) => {
-    updateCustomerStatus(c.id, status);
-    notify(
-      "success",
-      `تم تحديث حالة حساب العميل إلى (${customerStatusLabels[status]})`
-    );
-    onMutate();
+  const mutateStatus = async (status: CustomerStatus) => {
+    try {
+      await updateAdminCustomerStatusApi(c.id, status);
+      notify(
+        "success",
+        `تم تحديث حالة حساب العميل إلى (${customerStatusLabels[status]})`
+      );
+      await loadDetail();
+      onMutate();
+    } catch (err) {
+      notify(
+        "error",
+        err instanceof AdminCustomersApiError || err instanceof Error
+          ? err.message
+          : "تعذر تحديث حالة الحساب."
+      );
+    }
   };
 
-  const toggleCustomerSegment = (segId: string) => {
+  const toggleCustomerSegment = async (segId: string) => {
     const currentIds = c.segmentIds || [];
     const nextIds = currentIds.includes(segId)
       ? currentIds.filter((x) => x !== segId)
       : [...currentIds, segId];
 
-    updateCustomerWholesaleAndSegments(c.id, {
-      segmentIds: nextIds,
-    });
-    onMutate();
-    notify("success", "تم تحديث شرائح العميل وتفعيل مزايا الشريحة تلقائياً");
+    try {
+      await updateAdminCustomerWholesaleApi(c.id, {
+        segmentIds: nextIds,
+      });
+      await loadDetail();
+      onMutate();
+      notify("success", "تم تحديث شرائح العميل وتفعيل مزايا الشريحة تلقائياً");
+    } catch (err) {
+      notify(
+        "error",
+        err instanceof AdminCustomersApiError || err instanceof Error
+          ? err.message
+          : "تعذر تحديث شرائح العميل."
+      );
+    }
   };
 
   return (
@@ -414,7 +495,7 @@ function CustomerDetailsView({
               {c.displayName}
             </h1>
             <p className="text-xs text-on-surface-variant mt-0.5">
-              {c.email} · {c.phone} · آخر نشاط {formatDate(c.lastLogin)}
+              {c.email} · {c.phone} · آخر نشاط {formatDate(c.lastLoginAt)}
             </p>
           </div>
         </div>
@@ -510,12 +591,20 @@ function CustomerDetailsView({
                 API TOKEN
               </span>
 
-              {c.apiSettings?.apiEnabled && c.apiSettings?.apiToken ? (
+              {c.apiSettings?.apiEnabled &&
+              (revealedToken || c.apiSettings?.maskedApiToken) ? (
                 <button
                   type="button"
                   onClick={() => {
-                    void navigator.clipboard.writeText(c.apiSettings.apiToken);
-                    notify("success", "تم نسخ API TOKEN إلى الحافظة");
+                    if (revealedToken) {
+                      void navigator.clipboard.writeText(revealedToken);
+                      notify("success", "تم نسخ API TOKEN إلى الحافظة");
+                    } else {
+                      notify(
+                        "error",
+                        "التوكن محمي ومقنع. اضغط على «توليد توكن جديد» لعرض ونسخ توكن جديد."
+                      );
+                    }
                   }}
                   dir="ltr"
                   className="w-full sm:w-auto inline-flex items-center gap-2 rounded-full border border-[#00d66c] bg-[#00d66c]/10 hover:bg-[#00d66c]/20 px-4 py-2 text-[#00d66c] font-mono text-xs font-semibold cursor-pointer overflow-x-auto"
@@ -523,7 +612,9 @@ function CustomerDetailsView({
                   <span className="material-symbols-outlined text-[16px] shrink-0">
                     content_copy
                   </span>
-                  <span className="truncate">{c.apiSettings.apiToken}</span>
+                  <span className="truncate">
+                    {revealedToken ?? c.apiSettings?.maskedApiToken}
+                  </span>
                 </button>
               ) : (
                 <div className="rounded-2xl bg-[#16152b] border border-white/10 p-3.5 text-xs text-on-surface-variant">
@@ -538,17 +629,27 @@ function CustomerDetailsView({
           <div className="flex flex-wrap items-center gap-3 pt-4 border-t border-white/10">
             <button
               type="button"
-              onClick={() => {
-                updateCustomerApiSettings(c.id, {
-                  apiEnabled: !c.apiSettings?.apiEnabled,
-                });
-                onMutate();
-                notify(
-                  "success",
-                  !c.apiSettings?.apiEnabled
-                    ? "تم تفعيل الـ API وتوليد التوكن عند العميل بنجاح"
-                    : "تم إيقاف الـ API لهذا العميل"
-                );
+              onClick={async () => {
+                try {
+                  await updateAdminCustomerApiSettingsApi(c.id, {
+                    apiEnabled: !c.apiSettings?.apiEnabled,
+                  });
+                  await loadDetail();
+                  onMutate();
+                  notify(
+                    "success",
+                    !c.apiSettings?.apiEnabled
+                      ? "تم تفعيل الـ API عند العميل بنجاح"
+                      : "تم إيقاف الـ API لهذا العميل"
+                  );
+                } catch (err) {
+                  notify(
+                    "error",
+                    err instanceof AdminCustomersApiError || err instanceof Error
+                      ? err.message
+                      : "تعذر تحديث إعدادات الـ API."
+                  );
+                }
               }}
               className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-black cursor-pointer transition-all ${
                 c.apiSettings?.apiEnabled
@@ -568,10 +669,21 @@ function CustomerDetailsView({
 
             <button
               type="button"
-              onClick={() => {
-                regenerateCustomerApiToken(c.id);
-                onMutate();
-                notify("success", "تم توليد API TOKEN جديد للعميل بنجاح");
+              onClick={async () => {
+                try {
+                  const res = await regenerateAdminCustomerApiTokenApi(c.id);
+                  setRevealedToken(res.token);
+                  await loadDetail();
+                  onMutate();
+                  notify("success", "تم توليد API TOKEN جديد للعميل بنجاح");
+                } catch (err) {
+                  notify(
+                    "error",
+                    err instanceof AdminCustomersApiError || err instanceof Error
+                      ? err.message
+                      : "تعذر توليد التوكن."
+                  );
+                }
               }}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary-container text-on-primary-container text-xs font-black hover:brightness-105 cursor-pointer shadow-[0_0_15px_rgba(255,196,0,0.25)]"
             >
@@ -665,16 +777,26 @@ function CustomerDetailsView({
           <div className="pt-3 border-t border-surface-container-highest/40 flex justify-end">
             <button
               type="button"
-              onClick={() => {
-                updateCustomerWholesaleAndSegments(c.id, {
-                  wholesaleDiscountPercent: wholesalePct,
-                  customProductDiscounts: customDiscounts,
-                });
-                onMutate();
-                notify(
-                  "success",
-                  "تم حفظ نسب خصم تاجر الجملة والمنتجات المحددة للعميل بنجاح"
-                );
+              onClick={async () => {
+                try {
+                  await updateAdminCustomerWholesaleApi(c.id, {
+                    wholesaleDiscountPercent: wholesalePct,
+                    customProductDiscounts: customDiscounts,
+                  });
+                  await loadDetail();
+                  onMutate();
+                  notify(
+                    "success",
+                    "تم حفظ نسب خصم تاجر الجملة والمنتجات المحددة للعميل بنجاح"
+                  );
+                } catch (err) {
+                  notify(
+                    "error",
+                    err instanceof AdminCustomersApiError || err instanceof Error
+                      ? err.message
+                      : "تعذر حفظ خصومات الجملة."
+                  );
+                }
               }}
               className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-primary-container text-on-primary-container text-xs font-black shadow-[0_0_18px_rgba(255,196,0,0.25)] cursor-pointer"
             >
@@ -736,15 +858,24 @@ function CustomerDetailsView({
                 <select
                   aria-label="نوع الحساب"
                   value={c.role}
-                  onChange={(e) => {
-                    updateCustomerRoleAndTier(
-                      c.id,
-                      e.target.value as CustomerRole,
-                      c.tier,
-                      c.kycVerified
-                    );
-                    onMutate();
-                    notify("success", "تم تحديث نوع حساب العميل");
+                  onChange={async (e) => {
+                    try {
+                      await updateAdminCustomerRoleTierApi(
+                        c.id,
+                        e.target.value as CustomerRole,
+                        c.tier
+                      );
+                      await loadDetail();
+                      onMutate();
+                      notify("success", "تم تحديث نوع حساب العميل");
+                    } catch (err) {
+                      notify(
+                        "error",
+                        err instanceof AdminCustomersApiError || err instanceof Error
+                          ? err.message
+                          : "تعذر تحديث نوع الحساب."
+                      );
+                    }
                   }}
                   className="h-9 px-2.5 rounded-xl bg-surface-container-lowest border border-surface-container-highest text-xs font-bold text-on-surface"
                 >
@@ -756,15 +887,24 @@ function CustomerDetailsView({
                 <select
                   aria-label="مستوى الولاء"
                   value={c.tier}
-                  onChange={(e) => {
-                    updateCustomerRoleAndTier(
-                      c.id,
-                      c.role,
-                      e.target.value as CustomerTier,
-                      c.kycVerified
-                    );
-                    onMutate();
-                    notify("success", "تم تحديث مستوى الولاء للعميل");
+                  onChange={async (e) => {
+                    try {
+                      await updateAdminCustomerRoleTierApi(
+                        c.id,
+                        c.role,
+                        e.target.value as CustomerTier
+                      );
+                      await loadDetail();
+                      onMutate();
+                      notify("success", "تم تحديث مستوى الولاء للعميل");
+                    } catch (err) {
+                      notify(
+                        "error",
+                        err instanceof AdminCustomersApiError || err instanceof Error
+                          ? err.message
+                          : "تعذر تحديث مستوى الولاء."
+                      );
+                    }
                   }}
                   className="h-9 px-2.5 rounded-xl bg-surface-container-lowest border border-surface-container-highest text-xs font-bold text-primary-container"
                 >
@@ -777,20 +917,28 @@ function CustomerDetailsView({
 
               <button
                 type="button"
-                onClick={() => {
-                  updateCustomerRoleAndTier(
-                    c.id,
-                    c.role,
-                    c.tier,
-                    !c.kycVerified
-                  );
-                  onMutate();
-                  notify(
-                    "success",
-                    !c.kycVerified
-                      ? "تم توثيق هوية العميل (KYC Verified)"
-                      : "تم إلغاء شارة توثيق الهوية"
-                  );
+                onClick={async () => {
+                  try {
+                    await updateAdminCustomerApi(c.id, {
+                      kycVerified: !c.kycVerified,
+                    });
+                    await loadDetail();
+                    onMutate();
+                    notify(
+                      "success",
+                      !c.kycVerified
+                        ? "تم توثيق هوية العميل (KYC Verified)"
+                        : "تم إلغاء شارة توثيق الهوية"
+                    );
+                  } catch (err) {
+                    notify(
+                      "error",
+                      err instanceof AdminCustomersApiError ||
+                        err instanceof Error
+                        ? err.message
+                        : "تعذر تحديث حالة التوثيق."
+                    );
+                  }
                 }}
                 className={`px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer ${
                   c.kycVerified
@@ -876,15 +1024,29 @@ function CustomerDetailsView({
               />
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   if (!restrictReason.trim()) {
                     notify("error", "يرجى كتابة سبب القيد أولاً");
                     return;
                   }
-                  addRestriction(c.id, restrictType, restrictReason);
-                  setRestrictReason("");
-                  onMutate();
-                  notify("success", "تم فرض القيد على حساب العميل بنجاح");
+                  try {
+                    await addAdminCustomerRestrictionApi(
+                      c.id,
+                      restrictType,
+                      restrictReason
+                    );
+                    setRestrictReason("");
+                    await loadDetail();
+                    onMutate();
+                    notify("success", "تم فرض القيد على حساب العميل بنجاح");
+                  } catch (err) {
+                    notify(
+                      "error",
+                      err instanceof AdminCustomersApiError || err instanceof Error
+                        ? err.message
+                        : "تعذر فرض القيد."
+                    );
+                  }
                 }}
                 className="px-4 py-2.5 rounded-xl bg-primary-container text-on-primary-container text-xs font-black cursor-pointer"
               >
@@ -910,13 +1072,26 @@ function CustomerDetailsView({
                     </div>
                     <button
                       type="button"
-                      onClick={() => {
-                        toggleRestriction(c.id, r.id);
-                        onMutate();
-                        notify(
-                          "success",
-                          r.active ? "تم رفع القيد عن العميل" : "تم إعادة تفعيل القيد"
-                        );
+                      onClick={async () => {
+                        try {
+                          await toggleAdminCustomerRestrictionApi(c.id, r.id);
+                          await loadDetail();
+                          onMutate();
+                          notify(
+                            "success",
+                            r.active
+                              ? "تم رفع القيد عن العميل"
+                              : "تم إعادة تفعيل القيد"
+                          );
+                        } catch (err) {
+                          notify(
+                            "error",
+                            err instanceof AdminCustomersApiError ||
+                              err instanceof Error
+                              ? err.message
+                              : "تعذر تعديل القيد."
+                          );
+                        }
                       }}
                       className={`px-3 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer ${
                         r.active
@@ -956,15 +1131,24 @@ function CustomerDetailsView({
             />
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 if (!note.trim()) {
                   notify("error", "يرجى كتابة نص الملاحظة أولاً");
                   return;
                 }
-                if (addCustomerNote(c.id, note)) {
+                try {
+                  await addAdminCustomerNoteApi(c.id, note);
                   setNote("");
+                  await loadDetail();
                   onMutate();
                   notify("success", "تم حفظ الملاحظة الإدارية في سجل العميل");
+                } catch (err) {
+                  notify(
+                    "error",
+                    err instanceof AdminCustomersApiError || err instanceof Error
+                      ? err.message
+                      : "تعذر حفظ الملاحظة."
+                  );
                 }
               }}
               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-primary-container text-on-primary-container text-xs font-black cursor-pointer"
@@ -992,10 +1176,21 @@ function CustomerDetailsView({
                     </div>
                     <button
                       type="button"
-                      onClick={() => {
-                        deleteCustomerNote(c.id, n.id);
-                        onMutate();
-                        notify("success", "تم حذف الملاحظة");
+                      onClick={async () => {
+                        try {
+                          await deleteAdminCustomerNoteApi(c.id, n.id);
+                          await loadDetail();
+                          onMutate();
+                          notify("success", "تم حذف الملاحظة");
+                        } catch (err) {
+                          notify(
+                            "error",
+                            err instanceof AdminCustomersApiError ||
+                              err instanceof Error
+                              ? err.message
+                              : "تعذر حذف الملاحظة."
+                          );
+                        }
                       }}
                       className="p-1.5 rounded-lg text-error hover:bg-error/15 cursor-pointer shrink-0"
                       aria-label="حذف الملاحظة"
@@ -1045,38 +1240,46 @@ function CustomerDetailsView({
               </tr>
             </thead>
             <tbody>
-              {orders.map((o) => (
-                <tr
-                  key={o.id}
-                  className="border-b border-surface-container-highest/25 hover:bg-surface-container/40"
-                >
-                  <td className="px-4 py-3.5 font-mono font-bold text-primary-container">
-                    <a href={`/admin/orders/${o.id}`} className="hover:underline">
-                      {o.id}
-                    </a>
-                  </td>
-                  <td className="px-4 py-3.5">
-                    <strong className="block text-on-surface">
-                      {o.productName}
-                    </strong>
-                    <span className="text-[11px] text-on-surface-variant">
-                      {o.packageName}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3.5 font-black text-on-surface">
-                    {money(o.finalPrice, o.currency)}
-                  </td>
-                  <td className="px-4 py-3.5 text-on-surface-variant">
-                    {o.providerName || "تنفيذ يدوي"}
-                  </td>
-                  <td className="px-4 py-3.5 font-bold text-tertiary">
-                    {orderStatusLabels[o.status] || o.status}
-                  </td>
-                  <td className="px-4 py-3.5 text-on-surface-variant">
-                    {formatDate(o.createdAt)}
-                  </td>
-                </tr>
-              ))}
+              {orders.map((o) => {
+                const oid = String(o.id ?? "");
+                const orderNum = String(o.orderNumber ?? oid);
+                const statusStr = String(o.status ?? "");
+                return (
+                  <tr
+                    key={oid}
+                    className="border-b border-surface-container-highest/25 hover:bg-surface-container/40"
+                  >
+                    <td className="px-4 py-3.5 font-mono font-bold text-primary-container">
+                      <a href={`/admin/orders/${oid}`} className="hover:underline">
+                        {orderNum}
+                      </a>
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <strong className="block text-on-surface">
+                        {String(o.productName ?? "")}
+                      </strong>
+                      <span className="text-[11px] text-on-surface-variant">
+                        {String(o.packageName ?? "")}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3.5 font-black text-on-surface">
+                      {money(
+                        Number(o.finalPrice ?? 0),
+                        String(o.currency ?? c.currency)
+                      )}
+                    </td>
+                    <td className="px-4 py-3.5 text-on-surface-variant">
+                      {String(o.fulfillmentMethod ?? "تنفيذ يدوي")}
+                    </td>
+                    <td className="px-4 py-3.5 font-bold text-tertiary">
+                      {orderStatusLabels[statusStr] || statusStr}
+                    </td>
+                    <td className="px-4 py-3.5 text-on-surface-variant">
+                      {formatDate(String(o.createdAt ?? ""))}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
           {orders.length === 0 && (
@@ -1162,15 +1365,28 @@ function SegmentsView({
   refreshTick,
   onRefresh,
   notify,
+  customersCount,
 }: {
   refreshTick: number;
   onRefresh: () => void;
   notify: (type: "success" | "error", text: string) => void;
+  customersCount: number;
 }) {
   const [editing, setEditing] = useState<CustomerSegment | null>(null);
-  const list = useMemo(() => {
-    void refreshTick;
-    return getSegments();
+  const [list, setList] = useState<CustomerSegment[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    fetchAdminCustomerSegmentsApi()
+      .then((segs) => {
+        if (active) setList(segs);
+      })
+      .catch(() => {
+        // ignore
+      });
+    return () => {
+      active = false;
+    };
   }, [refreshTick]);
 
   return (
@@ -1207,6 +1423,7 @@ function SegmentsView({
               statusFilter: "active",
               roleFilter: "all",
               criteria: "",
+              count: 0,
               createdAt: "",
             })
           }
@@ -1236,7 +1453,7 @@ function SegmentsView({
         />
         <KpiStatCard
           label="إجمالي العملاء المشمولين"
-          value={getCustomers().length}
+          value={customersCount}
           icon="group"
           tone="purple"
         />
@@ -1317,10 +1534,19 @@ function SegmentsView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    deleteSegment(s.id);
-                    onRefresh();
-                    notify("success", "تم حذف الشريحة");
+                  onClick={async () => {
+                    try {
+                      await deleteAdminCustomerSegmentApi(s.id);
+                      onRefresh();
+                      notify("success", "تم حذف الشريحة");
+                    } catch (err) {
+                      notify(
+                        "error",
+                        err instanceof AdminCustomersApiError || err instanceof Error
+                          ? err.message
+                          : "تعذر حذف الشريحة."
+                      );
+                    }
                   }}
                   className="text-error hover:underline cursor-pointer font-bold"
                 >
@@ -1523,7 +1749,7 @@ function SegmentsView({
               </button>
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   if (!editing.name.trim()) {
                     notify("error", "يرجى إدخال اسم الشريحة");
                     return;
@@ -1546,16 +1772,27 @@ function SegmentsView({
                       : ""
                   }الإنفاق >= ${editing.minSpending ?? 0} ج.م · الحالة = ${
                     editing.statusFilter && editing.statusFilter !== "all"
-                      ? customerStatusLabels[editing.statusFilter]
+                      ? customerStatusLabels[
+                          editing.statusFilter as CustomerStatus
+                        ] || editing.statusFilter
                       : "الكل"
                   }`;
-                  saveSegment({ ...editing, criteria });
-                  setEditing(null);
-                  onRefresh();
-                  notify(
-                    "success",
-                    "تم حفظ الشريحة وتفعيل التوكن والخصومات لعملائها بنجاح"
-                  );
+                  try {
+                    await saveAdminCustomerSegmentApi({ ...editing, criteria });
+                    setEditing(null);
+                    onRefresh();
+                    notify(
+                      "success",
+                      "تم حفظ الشريحة وتفعيل التوكن والخصومات لعملائها بنجاح"
+                    );
+                  } catch (err) {
+                    notify(
+                      "error",
+                      err instanceof AdminCustomersApiError || err instanceof Error
+                        ? err.message
+                        : "تعذر حفظ الشريحة."
+                    );
+                  }
                 }}
                 className="px-5 py-2.5 rounded-xl bg-primary-container text-on-primary-container text-xs font-black cursor-pointer shadow-[0_0_15px_rgba(255,196,0,0.3)]"
               >
@@ -1574,20 +1811,15 @@ function SegmentsView({
  * ============================================================================ */
 function OperationsView({
   kind,
-  refreshTick,
+  customers,
   onRefresh,
   notify,
 }: {
   kind: "restrictions" | "notes" | "activity";
-  refreshTick: number;
+  customers: CustomerRecord[];
   onRefresh: () => void;
   notify: (type: "success" | "error", text: string) => void;
 }) {
-  const customers = useMemo(() => {
-    void refreshTick;
-    return getCustomers();
-  }, [refreshTick]);
-
   const [selectedCustomerId, setSelectedCustomerId] = useState(
     customers[0]?.id || ""
   );
@@ -1595,20 +1827,42 @@ function OperationsView({
     useState<RestrictionType>("orders");
   const [textValue, setTextValue] = useState("");
 
-  const restrictionsData = useMemo(() => {
-    void refreshTick;
-    return getCustomerRestrictions();
-  }, [refreshTick]);
+  const restrictionsData = useMemo(
+    () =>
+      customers.flatMap((c) =>
+        (c.restrictions || []).map((r) => ({
+          ...r,
+          customerId: c.id,
+          customerName: c.displayName,
+        }))
+      ),
+    [customers]
+  );
 
-  const notesData = useMemo(() => {
-    void refreshTick;
-    return getCustomerNotes();
-  }, [refreshTick]);
+  const notesData = useMemo(
+    () =>
+      customers.flatMap((c) =>
+        (c.notes || []).map((n) => ({
+          ...n,
+          customerId: c.id,
+          customerName: c.displayName,
+        }))
+      ),
+    [customers]
+  );
 
-  const activityData = useMemo(() => {
-    void refreshTick;
-    return getCustomerActivity();
-  }, [refreshTick]);
+  const activityData = useMemo(
+    () =>
+      customers.map((c) => ({
+        id: `act-${c.id}`,
+        customerId: c.customerCode || c.id,
+        customerName: c.displayName,
+        description: `رصيد المحفظة: ${c.walletBalance} · إجمالي الطلبات: ${c.totalOrders}`,
+        module: "ملف العميل",
+        createdAt: c.lastLoginAt || c.registeredAt,
+      })),
+    [customers]
+  );
 
   return (
     <div className="space-y-5">
@@ -1656,15 +1910,28 @@ function OperationsView({
             />
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 if (!selectedCustomerId || !textValue.trim()) {
                   notify("error", "يرجى اختيار العميل وكتابة سبب القيد");
                   return;
                 }
-                addRestriction(selectedCustomerId, restrictionType, textValue);
-                setTextValue("");
-                onRefresh();
-                notify("success", "تم فرض القيد وحفظه بنجاح");
+                try {
+                  await addAdminCustomerRestrictionApi(
+                    selectedCustomerId,
+                    restrictionType,
+                    textValue
+                  );
+                  setTextValue("");
+                  onRefresh();
+                  notify("success", "تم فرض القيد وحفظه بنجاح");
+                } catch (err) {
+                  notify(
+                    "error",
+                    err instanceof AdminCustomersApiError || err instanceof Error
+                      ? err.message
+                      : "تعذر فرض القيد."
+                  );
+                }
               }}
               className="px-4 py-2.5 rounded-xl bg-primary-container text-on-primary-container font-black cursor-pointer"
             >
@@ -1704,15 +1971,24 @@ function OperationsView({
             />
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 if (!selectedCustomerId || !textValue.trim()) {
                   notify("error", "يرجى اختيار العميل وكتابة الملاحظة");
                   return;
                 }
-                addCustomerNote(selectedCustomerId, textValue);
-                setTextValue("");
-                onRefresh();
-                notify("success", "تم حفظ الملاحظة الإدارية");
+                try {
+                  await addAdminCustomerNoteApi(selectedCustomerId, textValue);
+                  setTextValue("");
+                  onRefresh();
+                  notify("success", "تم حفظ الملاحظة الإدارية");
+                } catch (err) {
+                  notify(
+                    "error",
+                    err instanceof AdminCustomersApiError || err instanceof Error
+                      ? err.message
+                      : "تعذر حفظ الملاحظة."
+                  );
+                }
               }}
               className="px-4 py-2.5 rounded-xl bg-primary-container text-on-primary-container font-black cursor-pointer"
             >
@@ -1745,13 +2021,26 @@ function OperationsView({
                 </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    toggleRestriction(item.customerId, item.id);
-                    onRefresh();
-                    notify(
-                      "success",
-                      item.active ? "تم رفع القيد" : "تم إعادة تفعيل القيد"
-                    );
+                  onClick={async () => {
+                    try {
+                      await toggleAdminCustomerRestrictionApi(
+                        item.customerId,
+                        item.id
+                      );
+                      onRefresh();
+                      notify(
+                        "success",
+                        item.active ? "تم رفع القيد" : "تم إعادة تفعيل القيد"
+                      );
+                    } catch (err) {
+                      notify(
+                        "error",
+                        err instanceof AdminCustomersApiError ||
+                          err instanceof Error
+                          ? err.message
+                          : "تعذر تعديل القيد."
+                      );
+                    }
                   }}
                   className={`px-3 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer ${
                     item.active
@@ -1783,10 +2072,19 @@ function OperationsView({
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  deleteCustomerNote(item.customerId, item.id);
-                  onRefresh();
-                  notify("success", "تم حذف الملاحظة");
+                onClick={async () => {
+                  try {
+                    await deleteAdminCustomerNoteApi(item.customerId, item.id);
+                    onRefresh();
+                    notify("success", "تم حذف الملاحظة");
+                  } catch (err) {
+                    notify(
+                      "error",
+                      err instanceof AdminCustomersApiError || err instanceof Error
+                        ? err.message
+                        : "تعذر حذف الملاحظة."
+                    );
+                  }
                 }}
                 className="p-2 rounded-xl bg-error/15 text-error hover:bg-error/25 cursor-pointer"
               >
@@ -1875,6 +2173,25 @@ export default function CustomersManagement({
   const [newCustomerEnableApi, setNewCustomerEnableApi] = useState(true);
   const [newCustomerDiscountPct, setNewCustomerDiscountPct] = useState("10");
 
+  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [stats, setStats] = useState<CustomerStats>({
+    total: 0,
+    active: 0,
+    restricted: 0,
+    vipCount: 0,
+    newCustomersCount: 0,
+    spending: 0,
+    totalBalances: 0,
+  });
+  const [pagination, setPagination] = useState<CustomerPagination>({
+    page: 1,
+    limit: 20,
+    total: 0,
+    totalPages: 1,
+  });
+  const [page, setPage] = useState(1);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
   const [toast, setToast] = useState<{
     type: "success" | "error";
     text: string;
@@ -1887,83 +2204,91 @@ export default function CustomersManagement({
 
   const syncAll = useCallback(async () => {
     setSyncing(true);
+    setErrorMessage(null);
     try {
-      await Promise.all([
-        syncCatalogFromDatabase(),
-        syncCustomersFromBackend(),
-      ]);
-      setTick((t) => t + 1);
+      const res = await fetchAdminCustomersApi({
+        search: query.trim() || undefined,
+        status: statusFilter,
+        role: roleFilter,
+        sortBy: sortBy === "newest" ? "createdAt" : "createdAt",
+        sortDir: "desc",
+        page,
+        limit: 20,
+      });
+      setCustomers(res.customers);
+      setStats(res.stats);
+      setPagination(res.pagination);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof AdminCustomersApiError || err instanceof Error
+          ? err.message
+          : "تعذر تحميل قائمة العملاء من الخادم."
+      );
     } finally {
       setSyncing(false);
       setInitialLoading(false);
     }
-  }, []);
+  }, [query, statusFilter, roleFilter, sortBy, page]);
 
   useEffect(() => {
     void syncAll();
-  }, [syncAll]);
+  }, [syncAll, tick]);
 
   useEffect(() => {
     if (detailId) setSelectedCustomerId(detailId);
   }, [detailId]);
 
   const items = useMemo(() => {
-    void tick;
-    const q = query.trim().toLowerCase();
-    const list = getCustomers().filter((c) => {
-      if (statusFilter !== "all" && c.status !== statusFilter) return false;
-      if (roleFilter !== "all" && c.role !== roleFilter) return false;
-      if (q) {
-        const hay = `${c.id} ${c.displayName} ${c.email} ${c.phone} ${c.tags.join(" ")}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-
+    const list = [...customers];
     return list.sort((a, b) => {
       if (sortBy === "spending_desc") return b.totalSpending - a.totalSpending;
       if (sortBy === "balance_desc") return b.walletBalance - a.walletBalance;
       if (sortBy === "orders_desc") return b.totalOrders - a.totalOrders;
       return b.registeredAt.localeCompare(a.registeredAt);
     });
-  }, [query, statusFilter, roleFilter, sortBy, tick]);
+  }, [customers, sortBy]);
 
-  const stats = useMemo(() => {
-    void tick;
-    return getCustomerStats();
-  }, [tick]);
-
-  const handleCreateCustomer = (e: React.FormEvent) => {
+  const handleCreateCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newCustomerName.trim() || !newCustomerPhone.trim()) {
       notify("error", "يرجى إدخال اسم العميل ورقم الهاتف");
       return;
     }
 
-    const created = createCustomer({
-      displayName: newCustomerName,
-      email:
-        newCustomerEmail.trim() ||
-        `user.${Date.now().toString().slice(-4)}@roknrawqan.com`,
-      phone: newCustomerPhone,
-      role: newCustomerRole,
-      tier: newCustomerTier,
-      initialBalance: Number(newCustomerBalance) || 0,
-      kycVerified: newCustomerKyc,
-      enableApiAccess: newCustomerEnableApi,
-      wholesaleDiscountPercent: Number(newCustomerDiscountPct) || 0,
-    });
+    try {
+      const { customer: created } = await createAdminCustomerApi({
+        displayName: newCustomerName,
+        email:
+          newCustomerEmail.trim() ||
+          `user.${Date.now().toString().slice(-4)}@roknrawqan.com`,
+        phone: newCustomerPhone,
+        role: newCustomerRole,
+        tier: newCustomerTier,
+        initialBalance: Number(newCustomerBalance) || 0,
+      });
 
-    setNewCustomerName("");
-    setNewCustomerEmail("");
-    setNewCustomerPhone("");
-    setNewCustomerBalance("0");
-    setCreateModalOpen(false);
-    setTick((t) => t + 1);
-    notify(
-      "success",
-      `تم إنشاء حساب العميل (${created.displayName}) ${newCustomerEnableApi ? "وتوليد API TOKEN خاص به" : ""} بنجاح`
-    );
+      if (newCustomerEnableApi) {
+        await regenerateAdminCustomerApiTokenApi(created.id).catch(() => null);
+      }
+
+      setNewCustomerName("");
+      setNewCustomerEmail("");
+      setNewCustomerPhone("");
+      setNewCustomerBalance("0");
+      setCreateModalOpen(false);
+      setTick((t) => t + 1);
+      notify(
+        "success",
+        `تم إنشاء حساب العميل (${created.displayName}) بنجاح`
+      );
+    } catch (err) {
+      notify(
+        "error",
+        err instanceof AdminCustomersApiError || err instanceof Error
+          ? err.message
+          : "تعذر إنشاء حساب العميل."
+      );
+    }
   };
 
   if (initialLoading) {
@@ -2094,6 +2419,7 @@ export default function CustomersManagement({
           refreshTick={tick}
           onRefresh={() => setTick((t) => t + 1)}
           notify={notify}
+          customersCount={stats.total}
         />
       )}
 
@@ -2102,10 +2428,23 @@ export default function CustomersManagement({
         activeMode === "activity") && (
         <OperationsView
           kind={activeMode}
-          refreshTick={tick}
+          customers={customers}
           onRefresh={() => setTick((t) => t + 1)}
           notify={notify}
         />
+      )}
+
+      {errorMessage && activeMode === "all" && (
+        <div className="p-4 rounded-2xl bg-error-container/25 border border-error/40 flex flex-wrap items-center justify-between gap-3 text-xs font-bold text-error">
+          <span>{errorMessage}</span>
+          <button
+            type="button"
+            onClick={() => void syncAll()}
+            className="px-3.5 py-1.5 rounded-xl bg-error text-on-error cursor-pointer"
+          >
+            إعادة المحاولة
+          </button>
+        </div>
       )}
 
       {activeMode === "all" && (
@@ -2152,7 +2491,7 @@ export default function CustomersManagement({
             />
             <KpiStatCard
               label="مستخدمو بوابة API"
-              value={stats.apiUsersCount}
+              value={customers.filter((c) => c.apiSettings?.apiEnabled).length}
               subtext="لديهم API TOKEN مفعل"
               icon="api"
               tone="mint"
@@ -2261,8 +2600,7 @@ export default function CustomersManagement({
                 </thead>
                 <tbody>
                   {items.map((c: CustomerRecord) => {
-                    const effectiveDiscounts =
-                      getEffectiveCustomerProductDiscounts(c.id);
+                    const effectiveDiscounts = c.customProductDiscounts || [];
                     return (
                       <tr
                         key={c.id}
@@ -2321,7 +2659,7 @@ export default function CustomersManagement({
                                 </span>
                                 <span>
                                   API:{" "}
-                                  {c.apiSettings.apiToken.slice(0, 8)}...
+                                  {c.apiSettings.maskedApiToken ?? "مُهيأ"}
                                 </span>
                               </span>
                             ) : (
@@ -2401,6 +2739,35 @@ export default function CustomersManagement({
                   <p className="font-headline-sm text-sm font-bold text-on-surface">
                     لا يوجد عملاء مطابقون للبحث
                   </p>
+                </div>
+              )}
+
+              {pagination.totalPages > 1 && (
+                <div className="p-4 border-t border-surface-container-highest/40 flex items-center justify-between text-xs">
+                  <span className="text-on-surface-variant">
+                    صفحة {pagination.page} من {pagination.totalPages} (الإجمالي:{" "}
+                    {pagination.total})
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={page <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      className="px-3 py-1.5 rounded-xl bg-surface-container-high text-on-surface font-bold cursor-pointer disabled:opacity-40"
+                    >
+                      السابق
+                    </button>
+                    <button
+                      type="button"
+                      disabled={page >= pagination.totalPages}
+                      onClick={() =>
+                        setPage((p) => Math.min(pagination.totalPages, p + 1))
+                      }
+                      className="px-3 py-1.5 rounded-xl bg-surface-container-high text-on-surface font-bold cursor-pointer disabled:opacity-40"
+                    >
+                      التالي
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

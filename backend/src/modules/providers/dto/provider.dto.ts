@@ -1,0 +1,371 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
+import {
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+} from 'class-validator';
+import type {
+  ProviderAdapterType,
+  ProviderAuthType,
+  ProviderIntegrationType,
+  ProviderStatus,
+} from '../schemas/service-provider.schema';
+
+export class CreateProviderDto {
+  @ApiProperty()
+  @IsString()
+  @MinLength(2)
+  @MaxLength(120)
+  name!: string;
+
+  @ApiProperty()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toUpperCase() : value,
+  )
+  @IsString()
+  @MinLength(2)
+  @MaxLength(60)
+  code!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  baseUrl?: string;
+
+  @ApiProperty({ enum: ['api', 'manual'] })
+  @IsIn(['api', 'manual'])
+  integrationType!: ProviderIntegrationType;
+
+  @ApiPropertyOptional({
+    enum: [
+      'top1store',
+      'technorex_compatible',
+      'smm_v2',
+      'custom_rest',
+      'manual',
+    ],
+  })
+  @IsOptional()
+  @IsIn([
+    'top1store',
+    'technorex_compatible',
+    'smm_v2',
+    'custom_rest',
+    'manual',
+  ])
+  adapterType?: ProviderAdapterType;
+
+  @ApiPropertyOptional({
+    enum: ['api-token', 'bearer', 'query', 'key_secret', 'hmac'],
+  })
+  @IsOptional()
+  @IsIn(['api-token', 'bearer', 'query', 'key_secret', 'hmac'])
+  authType?: ProviderAuthType;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  authParamName?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  profileEndpoint?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  productsEndpoint?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  orderEndpoint?: string;
+
+  @ApiPropertyOptional({ enum: ['GET', 'POST'] })
+  @IsOptional()
+  @IsIn(['GET', 'POST'])
+  orderMethod?: 'GET' | 'POST';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  statusEndpoint?: string;
+
+  @ApiPropertyOptional({
+    enum: ['active', 'inactive', 'configuration_required', 'error'],
+  })
+  @IsOptional()
+  @IsIn(['active', 'inactive', 'configuration_required', 'error'])
+  status?: ProviderStatus;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  description?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  notes?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(1000)
+  @Max(120000)
+  timeoutMs?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  webhookEnabled?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  apiToken?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  apiKey?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  apiSecret?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  webhookSecret?: string;
+}
+
+export class UpdateProviderDto {
+  @IsOptional()
+  @IsString()
+  @MinLength(2)
+  @MaxLength(120)
+  name?: string;
+
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toUpperCase() : value,
+  )
+  @IsString()
+  @MinLength(2)
+  @MaxLength(60)
+  code?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  baseUrl?: string;
+
+  @IsOptional()
+  @IsIn(['api', 'manual'])
+  integrationType?: ProviderIntegrationType;
+
+  @IsOptional()
+  @IsIn([
+    'top1store',
+    'technorex_compatible',
+    'smm_v2',
+    'custom_rest',
+    'manual',
+  ])
+  adapterType?: ProviderAdapterType;
+
+  @IsOptional()
+  @IsIn(['api-token', 'bearer', 'query', 'key_secret', 'hmac'])
+  authType?: ProviderAuthType;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  authParamName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  profileEndpoint?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  productsEndpoint?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  orderEndpoint?: string;
+
+  @IsOptional()
+  @IsIn(['GET', 'POST'])
+  orderMethod?: 'GET' | 'POST';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  statusEndpoint?: string;
+
+  @IsOptional()
+  @IsIn(['active', 'inactive', 'configuration_required', 'error'])
+  status?: ProviderStatus;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  description?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  notes?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1000)
+  @Max(120000)
+  timeoutMs?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  webhookEnabled?: boolean;
+}
+
+export class UpdateProviderCredentialsDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  apiToken?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  apiKey?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  apiSecret?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  webhookSecret?: string;
+}
+
+export class UpsertProviderMappingDto {
+  @ApiProperty()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(120)
+  productId!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  productName?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  sectionId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  externalProductId?: string;
+
+  @ApiPropertyOptional({ enum: ['primary', 'fallback'] })
+  @IsOptional()
+  @IsIn(['primary', 'fallback'])
+  role?: 'primary' | 'fallback';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  priority?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isEnabled?: boolean;
+}
+
+export class AddProviderProductToStoreDto {
+  @ApiProperty()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(120)
+  externalProductId!: string;
+
+  @ApiProperty()
+  @IsNumber()
+  @Min(0)
+  @Max(1000)
+  profitMarginPct!: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  name?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  sectionId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  description?: string;
+}
+
+export class UpdateProfitMarginDto {
+  @ApiProperty()
+  @IsNumber()
+  @Min(0)
+  @Max(1000)
+  profitMarginPct!: number;
+}
+
+export class UpdateProviderSyncSettingsDto {
+  @ApiProperty()
+  @IsBoolean()
+  autoSyncEnabled!: boolean;
+}

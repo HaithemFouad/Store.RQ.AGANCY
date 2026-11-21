@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAdminShell } from "@/app/admin/layout";
 import {
   AdminEmptyState,
@@ -9,26 +9,25 @@ import {
 import { PaymentMethodImageField } from "@/components/admin/payment-methods/PaymentMethodImageField";
 import {
   AdminPaymentMethodsApiError,
+  archiveAdminPaymentMethodApi,
+  createAdminPaymentMethodApi,
   deletePaymentMethodImageApi,
+  fetchAdminPaymentMethodsApi,
+  toggleAdminPaymentMethodStatusApi,
+  updateAdminPaymentMethodApi,
   uploadPaymentMethodImageApi,
 } from "@/lib/api/admin-payment-methods";
 import {
   FIELD_LIBRARY_TEMPLATES,
   PAYMENT_CATEGORY_LABELS,
 } from "@/lib/mock/admin-payment-methods";
-import {
-  adminConfigToCustomerMethod,
-  customerMethodToAdminConfig,
-  getInitialCustomerPaymentMethods,
-  listCustomerPaymentMethods,
-  saveSharedCustomerPaymentMethods,
-} from "@/lib/mock/payment-deposit";
 import type {
   PaymentBuilderField,
   PaymentFieldWidth,
   PaymentMethodCategory,
   PaymentMethodConfig,
   PaymentMethodNoteItem,
+  ReceiverIdentifierType,
 } from "@/lib/types/admin-payment-methods";
 import type { LibraryFieldTemplate } from "@/lib/mock/admin-payment-methods";
 import type { SupportedCurrencyCode } from "@/lib/types/payment-deposit";
@@ -39,10 +38,9 @@ type BuilderSubTab = "basic" | "transfer" | "form" | "financial";
 export function PaymentMethodsStudio() {
   const { searchQuery: globalSearchQuery } = useAdminShell();
   const [initialLoading, setInitialLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [methods, setMethods] = useState<PaymentMethodConfig[]>(() =>
-    getInitialCustomerPaymentMethods().map(customerMethodToAdminConfig)
-  );
+  const [methods, setMethods] = useState<PaymentMethodConfig[]>([]);
   const [studioTab, setStudioTab] = useState<StudioMainTab>("overview");
   const [builderSubTab, setBuilderSubTab] = useState<BuilderSubTab>("form");
 
@@ -73,6 +71,8 @@ export function PaymentMethodsStudio() {
   const [addWalletModalOpen, setAddWalletModalOpen] = useState(false);
   const [newWalletTitle, setNewWalletTitle] = useState("");
   const [newWalletValue, setNewWalletValue] = useState("");
+  const [newWalletIdentifierType, setNewWalletIdentifierType] =
+    useState<ReceiverIdentifierType>("phone");
 
   // Add/Edit Note Modal
   const [noteModalOpen, setNoteModalOpen] = useState(false);
@@ -129,29 +129,55 @@ export function PaymentMethodsStudio() {
     }, 3500);
   };
 
-  // Sync changes back to shared storage so `/charge` and `/wallet/deposit/[methodSlug]` reflect admin changes immediately
-  const persistMethods = (nextMethods: PaymentMethodConfig[]) => {
-    setMethods(nextMethods);
-    const mappedCustomer = nextMethods.map((m, idx) =>
-      adminConfigToCustomerMethod(m, idx)
-    );
-    saveSharedCustomerPaymentMethods(mappedCustomer);
-  };
+  const loadMethodsFromBackend = useCallback(async () => {
+    setInitialLoading(true);
+    setLoadError(null);
+    try {
+      const loaded = await fetchAdminPaymentMethodsApi();
+      setMethods(loaded);
+      setSelectedMethodId((prev) =>
+        loaded.some((m) => m.id === prev) ? prev : (loaded[0]?.id ?? "")
+      );
+    } catch (err) {
+      setLoadError(
+        err instanceof AdminPaymentMethodsApiError
+          ? `تعذر تحميل وسائل الدفع (${err.statusCode}): ${err.message}`
+          : "تعذر تحميل وسائل الدفع من الخادم."
+      );
+    } finally {
+      setInitialLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    const syncFromStorage = () => {
-      const loaded = listCustomerPaymentMethods().map(
-        customerMethodToAdminConfig
-      );
-      setMethods(loaded);
-      setInitialLoading(false);
-    };
-    syncFromStorage();
-    window.addEventListener("storage", syncFromStorage);
-    return () => {
-      window.removeEventListener("storage", syncFromStorage);
-    };
-  }, []);
+    void loadMethodsFromBackend();
+  }, [loadMethodsFromBackend]);
+
+  // Persist method update to Backend API (never fake success before backend confirms)
+  const persistMethods = (nextMethods: PaymentMethodConfig[]) => {
+    const previous = methods;
+    const changed = nextMethods.find((nextItem) => {
+      const prevItem = previous.find((p) => p.id === nextItem.id);
+      return prevItem && JSON.stringify(prevItem) !== JSON.stringify(nextItem);
+    });
+    setMethods(nextMethods);
+    if (!changed) return;
+
+    void updateAdminPaymentMethodApi(changed.id, changed)
+      .then((saved) => {
+        setMethods((curr) =>
+          curr.map((m) => (m.id === saved.id ? saved : m))
+        );
+      })
+      .catch((err) => {
+        setMethods(previous);
+        showToast(
+          err instanceof AdminPaymentMethodsApiError
+            ? err.message
+            : "تعذر حفظ التعديلات على الخادم."
+        );
+      });
+  };
 
   const activeMethod = useMemo(
     () => methods.find((m) => m.id === selectedMethodId) ?? methods[0],
@@ -226,31 +252,49 @@ export function PaymentMethodsStudio() {
     setStudioTab("builder");
   };
 
-  const handleToggleMethodActive = (methodId: string) => {
-    const next = methods.map((m) => {
-      if (m.id !== methodId) return m;
-      const nextState = !m.isActive;
-      showToast(
-        nextState
-          ? `تم تفعيل وسيلة الدفع "${m.nameAr}" وظهورها في صفحة الشحن`
-          : `تم تعطيل وسيلة الدفع "${m.nameAr}" مؤقتاً`
+  const handleToggleMethodActive = async (methodId: string) => {
+    const target = methods.find((m) => m.id === methodId);
+    if (!target) return;
+    try {
+      const updated = await toggleAdminPaymentMethodStatusApi(
+        methodId,
+        !target.isActive
       );
-      return { ...m, isActive: nextState };
-    });
-    persistMethods(next);
+      setMethods((prev) =>
+        prev.map((m) => (m.id === updated.id ? updated : m))
+      );
+      showToast(
+        updated.isActive
+          ? `تم تفعيل وسيلة الدفع "${updated.nameAr}" وظهورها في صفحة الشحن`
+          : `تم تعطيل وسيلة الدفع "${updated.nameAr}" مؤقتاً`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof AdminPaymentMethodsApiError
+          ? err.message
+          : "تعذر تغيير حالة وسيلة الدفع."
+      );
+    }
   };
 
-  const handleDuplicateMethod = (method: PaymentMethodConfig) => {
-    const cloned: PaymentMethodConfig = {
-      ...structuredClone(method),
-      id: `pm-${Date.now().toString(36)}`,
-      code: `${method.code}_copy`,
-      nameAr: `${method.nameAr} (نسخة)`,
-      featuredGradient: false,
-      lastModifiedText: "الآن",
-    };
-    persistMethods([cloned, ...methods]);
-    showToast(`تم استنساخ وسيلة الدفع "${method.nameAr}" بنجاح`);
+  const handleDuplicateMethod = async (method: PaymentMethodConfig) => {
+    try {
+      const created = await createAdminPaymentMethodApi({
+        ...structuredClone(method),
+        code: `${method.code}_copy_${Date.now().toString(36).slice(-3)}`,
+        nameAr: `${method.nameAr} (نسخة)`,
+        featuredGradient: false,
+        isActive: false,
+      });
+      setMethods((prev) => [created, ...prev]);
+      showToast(`تم استنساخ وسيلة الدفع "${method.nameAr}" بنجاح`);
+    } catch (err) {
+      showToast(
+        err instanceof AdminPaymentMethodsApiError
+          ? err.message
+          : "تعذر استنساخ وسيلة الدفع."
+      );
+    }
   };
 
   const handleCreateNewMethod = async () => {
@@ -405,27 +449,36 @@ export function PaymentMethodsStudio() {
           helperText: "يرجى إرفاق لقطة شاشة واضحة لرسالة نجاح التحويل",
           required: true,
           width: "100%",
-          allowedExtensions: ["JPG", "PNG"],
+          allowedExtensions: ["JPG", "PNG", "WEBP"],
           maxFileSizeMb: 5,
         },
       ],
     };
 
-    const next = [created, ...methods];
-    persistMethods(next);
-    setSelectedMethodId(created.id);
-    setCreateMethodModalOpen(false);
-    // Reset form
-    setNewMethodNameAr("");
-    setNewMethodNameEn("");
-    setNewMethodCode("");
-    setNewMethodAccountValue("");
-    setNewMethodNoteContent("");
-    setNewMethodImageFile(null);
-    setCreatingMethod(false);
-    showToast(
-      `تمت إضافة طريقة الدفع "${created.nameAr}" مع ملاحظتها المخصصة وظهرت في صفحة الشحن!`
-    );
+    try {
+      const saved = await createAdminPaymentMethodApi(created);
+      setMethods((prev) => [saved, ...prev]);
+      setSelectedMethodId(saved.id);
+      setCreateMethodModalOpen(false);
+      // Reset form
+      setNewMethodNameAr("");
+      setNewMethodNameEn("");
+      setNewMethodCode("");
+      setNewMethodAccountValue("");
+      setNewMethodNoteContent("");
+      setNewMethodImageFile(null);
+      showToast(
+        `تمت إضافة طريقة الدفع "${saved.nameAr}" وحفظها في قاعدة البيانات!`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof AdminPaymentMethodsApiError
+          ? err.message
+          : "تعذر إنشاء وسيلة الدفع."
+      );
+    } finally {
+      setCreatingMethod(false);
+    }
   };
 
   const handleSaveActiveMethodImage = async () => {
@@ -480,31 +533,114 @@ export function PaymentMethodsStudio() {
     }
   };
 
-  const handleImportPreset = (
+  const handleImportPreset = async (
     presetType: "vodafone" | "instapay" | "usdt"
   ) => {
     setTemplateMenuOpen(false);
-    const base =
-      presetType === "vodafone"
-        ? methods[0]
-        : presetType === "instapay"
-          ? methods[1] ?? methods[0]
-          : methods[2] ?? methods[0];
-
-    if (!base) return;
-
-    const imported: PaymentMethodConfig = {
-      ...structuredClone(base),
-      id: `pm-${Date.now().toString(36)}`,
-      code: `${base.code}_${Date.now().toString(36).slice(-3)}`,
-      nameAr: `${base.nameAr} (قالب جديد)`,
-      featuredGradient: false,
-      lastModifiedText: "الآن",
+    const suffix = Date.now().toString(36).slice(-4);
+    const presetTemplates: Record<
+      "vodafone" | "instapay" | "usdt",
+      {
+        code: string;
+        nameAr: string;
+        nameEn: string;
+        category: PaymentMethodCategory;
+        currency: SupportedCurrencyCode;
+        conversionRate: number;
+        minAmount: number;
+        maxAmount: number;
+        feeText: string;
+        icon: string;
+        iconWrapperClass: string;
+      }
+    > = {
+      vodafone: {
+        code: `vdf_cash_${suffix}`,
+        nameAr: "فودافون كاش",
+        nameEn: "Vodafone Cash EG",
+        category: "local_wallet",
+        currency: "EGP",
+        conversionRate: 1,
+        minAmount: 50,
+        maxAmount: 10000,
+        feeText: "0% مجاني بالكامل",
+        icon: "contactless",
+        iconWrapperClass: "bg-[#E60000]/15 text-[#ff3333] border-[#E60000]/35",
+      },
+      instapay: {
+        code: `instapay_${suffix}`,
+        nameAr: "إنستاباي مصر",
+        nameEn: "InstaPay Egypt",
+        category: "bank_instapay",
+        currency: "EGP",
+        conversionRate: 1,
+        minAmount: 100,
+        maxAmount: 50000,
+        feeText: "0% مجاني",
+        icon: "account_balance",
+        iconWrapperClass: "bg-purple-500/15 text-purple-300 border-purple-500/35",
+      },
+      usdt: {
+        code: `binance_pay_${suffix}`,
+        nameAr: "Binance Pay (USDT)",
+        nameEn: "Binance Pay",
+        category: "crypto",
+        currency: "USD",
+        conversionRate: 50,
+        minAmount: 5,
+        maxAmount: 5000,
+        feeText: "0% بدون رسوم",
+        icon: "currency_bitcoin",
+        iconWrapperClass: "bg-emerald-500/15 text-emerald-300 border-emerald-500/35",
+      },
     };
-    persistMethods([imported, ...methods]);
-    setSelectedMethodId(imported.id);
-    setStudioTab("builder");
-    showToast(`تم استيراد قالب "${base.nameAr}" وفتحه في باني النماذج`);
+
+    const tpl = presetTemplates[presetType];
+
+    try {
+      const imported = await createAdminPaymentMethodApi({
+        ...tpl,
+        isActive: false,
+        receiverWallets: [],
+        fields: [
+          {
+            id: "fld-reference",
+            sectionId: "section_1",
+            type: "reference_code",
+            variableKey: "reference_code",
+            label:
+              presetType === "usdt"
+                ? "معرّف الطلب (Order ID)"
+                : "رقم العملية / المرجع",
+            helperText: "أدخل الرقم المرجعي الظاهر في الإيصال",
+            required: true,
+            width: "100%",
+          },
+          {
+            id: "fld-receipt",
+            sectionId: "section_2",
+            type: "receipt_image",
+            variableKey: "receipt_image",
+            label: "صورة إيصال التحويل",
+            helperText: "ارفق لقطة شاشة واضحة للإيصال (PNG / JPG / WEBP)",
+            required: true,
+            width: "100%",
+            allowedExtensions: ["JPG", "PNG", "WEBP"],
+            maxFileSizeMb: 5,
+          },
+        ],
+      });
+      setMethods((prev) => [imported, ...prev]);
+      setSelectedMethodId(imported.id);
+      setStudioTab("builder");
+      showToast(`تم استيراد قالب "${imported.nameAr}" (غير نشط — أضف محفظة الاستلام ثم فعّله)`);
+    } catch (err) {
+      showToast(
+        err instanceof AdminPaymentMethodsApiError
+          ? err.message
+          : "تعذر استيراد القالب."
+      );
+    }
   };
 
   const handleAddFieldFromLibrary = (tpl: LibraryFieldTemplate) => {
@@ -520,7 +656,7 @@ export function PaymentMethodsStudio() {
       width: tpl.defaultWidth,
       allowedExtensions:
         tpl.type === "receipt_image"
-          ? ["JPG", "PNG"]
+          ? ["JPG", "PNG", "WEBP"]
           : tpl.type === "pdf_document"
             ? ["PDF"]
             : undefined,
@@ -596,6 +732,7 @@ export function PaymentMethodsStudio() {
                 id: `w-${Date.now().toString(36)}`,
                 title: newWalletTitle.trim(),
                 accountValue: newWalletValue.trim(),
+                identifierType: newWalletIdentifierType,
                 status: "active" as const,
               },
             ],
@@ -605,6 +742,7 @@ export function PaymentMethodsStudio() {
     persistMethods(next);
     setNewWalletTitle("");
     setNewWalletValue("");
+    setNewWalletIdentifierType("phone");
     setAddWalletModalOpen(false);
     showToast("تمت إضافة حساب الاستلام الجديد بنجاح");
   };
@@ -712,7 +850,7 @@ export function PaymentMethodsStudio() {
     showToast("تم حذف الملاحظة من طريقة الدفع");
   };
 
-  const handleConfirmDeleteMethods = () => {
+  const handleConfirmDeleteMethods = async () => {
     if (!deleteTargetMethods || deleteTargetMethods.length === 0) return;
     const idsToDelete = new Set(deleteTargetMethods.map((m) => m.id));
     if (idsToDelete.size >= methods.length) {
@@ -721,41 +859,61 @@ export function PaymentMethodsStudio() {
       return;
     }
 
-    const nextList = methods.filter((m) => !idsToDelete.has(m.id));
-    persistMethods(nextList);
-    setCheckedMethodIds((prev) => prev.filter((id) => !idsToDelete.has(id)));
-    if (idsToDelete.has(selectedMethodId) && nextList[0]) {
-      setSelectedMethodId(nextList[0].id);
+    try {
+      await Promise.all(
+        deleteTargetMethods.map((m) => archiveAdminPaymentMethodApi(m.id))
+      );
+      const nextList = methods.filter((m) => !idsToDelete.has(m.id));
+      setMethods(nextList);
+      setCheckedMethodIds((prev) => prev.filter((id) => !idsToDelete.has(id)));
+      if (idsToDelete.has(selectedMethodId) && nextList[0]) {
+        setSelectedMethodId(nextList[0].id);
+      }
+      showToast(
+        deleteTargetMethods.length === 1
+          ? `تمت أرشفة وسيلة الدفع "${deleteTargetMethods[0].nameAr}" بنجاح`
+          : `تمت أرشفة (${deleteTargetMethods.length}) وسائل دفع محددة بنجاح`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof AdminPaymentMethodsApiError
+          ? err.message
+          : "تعذر أرشفة وسيلة الدفع."
+      );
+    } finally {
+      setDeleteTargetMethods(null);
     }
-    showToast(
-      deleteTargetMethods.length === 1
-        ? `تم حذف وسيلة الدفع "${deleteTargetMethods[0].nameAr}" نهائياً`
-        : `تم حذف (${deleteTargetMethods.length}) وسائل دفع محددة نهائياً`
-    );
-    setDeleteTargetMethods(null);
   };
 
   if (initialLoading) {
     return <AdminPageSkeleton variant="detail" />;
   }
 
-  if (!activeMethod) {
+  if (loadError) {
     return (
-      <AdminEmptyState
-        icon="payments"
-        title="لا توجد وسائل دفع مضافة"
-        description="لم يتم العثور على أي وسائل دفع مهيأة حالياً في النظام."
-      />
+      <div className="p-6 rounded-2xl bg-error-container/20 border border-error/40 text-error space-y-3">
+        <div className="flex items-center gap-2 font-bold">
+          <span className="material-symbols-outlined text-[22px]">error</span>
+          <span>{loadError}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadMethodsFromBackend()}
+          className="px-4 py-2 rounded-xl bg-primary-container text-on-primary-container font-bold text-label-md cursor-pointer"
+        >
+          إعادة المحاولة
+        </button>
+      </div>
     );
   }
 
-  const section1Fields = activeMethod.fields.filter(
+  const section1Fields = (activeMethod?.fields ?? []).filter(
     (f) => f.sectionId === "section_1"
   );
-  const section2Fields = activeMethod.fields.filter(
+  const section2Fields = (activeMethod?.fields ?? []).filter(
     (f) => f.sectionId === "section_2"
   );
-  const activeNotes = activeMethod.notes ?? [];
+  const activeNotes = activeMethod?.notes ?? [];
 
   return (
     <div className="flex flex-col w-full space-y-space-xl text-on-surface">
@@ -880,8 +1038,51 @@ export function PaymentMethodsStudio() {
         </div>
       </div>
 
-      {/* 4 KPI STATS OVERVIEW */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-space-md">
+      {!activeMethod ? (
+        <div className="rounded-2xl bg-surface-container border border-surface-container-highest/60 p-8 text-center space-y-5">
+          <AdminEmptyState
+            icon="payments"
+            title="لا توجد وسائل دفع مضافة"
+            description="ابدأ بإضافة وسيلة دفع جديدة أو استيراد أحد القوالب الجاهزة ثم أضف حسابات الاستلام الحقيقية وفعّلها."
+          />
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => setCreateMethodModalOpen(true)}
+              className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary-container text-on-primary-container font-label-lg text-label-lg font-bold shadow-[0_0_20px_rgba(255,196,0,0.25)] hover:brightness-105 cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[20px]">
+                add_circle
+              </span>
+              <span>إضافة وسيلة دفع</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleImportPreset("vodafone")}
+              className="px-4 py-2.5 rounded-xl bg-surface-container-high text-on-surface font-label-md text-label-md font-semibold hover:bg-surface-bright cursor-pointer"
+            >
+              استيراد قالب فودافون كاش
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleImportPreset("instapay")}
+              className="px-4 py-2.5 rounded-xl bg-surface-container-high text-on-surface font-label-md text-label-md font-semibold hover:bg-surface-bright cursor-pointer"
+            >
+              استيراد قالب InstaPay
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleImportPreset("usdt")}
+              className="px-4 py-2.5 rounded-xl bg-surface-container-high text-on-surface font-label-md text-label-md font-semibold hover:bg-surface-bright cursor-pointer"
+            >
+              استيراد قالب Binance Pay (USDT)
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* 4 KPI STATS OVERVIEW */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-space-md">
         <div className="p-space-lg rounded-2xl bg-surface-container flex flex-col justify-between shadow-md relative overflow-hidden group hover:-translate-y-0.5 transition-all">
           <div className="flex items-center justify-between">
             <span className="font-label-md text-label-md text-on-surface-variant font-medium">
@@ -1990,10 +2191,11 @@ export function PaymentMethodsStudio() {
                       الامتدادات المصرح برفعها
                     </label>
                     <div className="flex flex-wrap gap-1.5">
-                      {(["JPG", "PNG", "PDF"] as const).map((ext) => {
+                      {(["JPG", "PNG", "WEBP", "PDF"] as const).map((ext) => {
                         const activeExts = selectedField.allowedExtensions ?? [
                           "JPG",
                           "PNG",
+                          "WEBP",
                         ];
                         const isChecked = activeExts.includes(ext);
                         return (
@@ -2261,6 +2463,8 @@ export function PaymentMethodsStudio() {
           </div>
         </div>
       </div>
+        </>
+      )}
 
       {/* MODAL 1: CREATE NEW PAYMENT METHOD (WITH NOTE FIELD INCLUDED!) */}
       {createMethodModalOpen && (
@@ -2751,6 +2955,25 @@ export function PaymentMethodsStudio() {
                   placeholder="مثال: محفظة فودافون فرعية (3)"
                   className="w-full bg-surface-container-high py-2 px-3 rounded-xl text-on-surface font-body-md text-body-md focus:outline-none focus:ring-1 focus:ring-primary-container"
                 />
+              </div>
+              <div>
+                <label className="font-label-sm text-label-sm text-on-surface-variant block mb-1">
+                  نوع المعرف
+                </label>
+                <select
+                  value={newWalletIdentifierType}
+                  onChange={(e) =>
+                    setNewWalletIdentifierType(
+                      e.target.value as ReceiverIdentifierType
+                    )
+                  }
+                  className="w-full bg-surface-container-high py-2 px-3 rounded-xl text-on-surface font-body-md text-body-md focus:outline-none focus:ring-1 focus:ring-primary-container"
+                >
+                  <option value="phone">رقم هاتف / محفظة (Phone)</option>
+                  <option value="ipa">عنوان إنستاباي (IPA)</option>
+                  <option value="binance_uid">معرف باينانس (Binance UID)</option>
+                  <option value="address">عنوان محفظة / حساب (Address)</option>
+                </select>
               </div>
               <div>
                 <label className="font-label-sm text-label-sm text-on-surface-variant block mb-1">

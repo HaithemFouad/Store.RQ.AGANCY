@@ -1,3 +1,6 @@
+import { adminFetch, parseApiErrorMessage } from "@/lib/api/admin-client";
+import type { PaymentMethodConfig } from "@/lib/types/admin-payment-methods";
+
 export interface UploadPaymentMethodImageResult {
   imageUrl: string;
   imageKey: string;
@@ -27,38 +30,6 @@ export const PAYMENT_METHOD_IMAGE_ALLOWED_EXTS = [
 ] as const;
 
 export const PAYMENT_METHOD_IMAGE_MAX_SIZE_BYTES = 2 * 1024 * 1024; // 2 MB
-
-const API_BASE_URL = (
-  process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:4000/api/v1"
-).replace(/\/+$/, "");
-
-function readCookie(name: string): string | null {
-  if (typeof document === "undefined") return null;
-  const parts = document.cookie.split(";").map((part) => part.trim());
-  for (const part of parts) {
-    if (part.startsWith(`${name}=`)) {
-      return decodeURIComponent(part.slice(name.length + 1));
-    }
-  }
-  return null;
-}
-
-async function parseErrorMessage(response: Response): Promise<string> {
-  try {
-    const body = (await response.json()) as {
-      message?: string | string[];
-    };
-    if (Array.isArray(body.message) && body.message.length > 0) {
-      return body.message[0];
-    }
-    if (typeof body.message === "string" && body.message.trim()) {
-      return body.message;
-    }
-  } catch {
-    // ignore JSON parse errors
-  }
-  return "تعذر إتمام الطلب. يرجى المحاولة مرة أخرى.";
-}
 
 export function validatePaymentMethodImageFile(file: File): string | null {
   const ext = file.name.includes(".")
@@ -108,25 +79,13 @@ export async function uploadPaymentMethodImageApi(
     formData.append("previousImageKey", options.previousImageKey);
   }
 
-  const headers = new Headers();
-  const csrfToken = readCookie("rq_admin_csrf");
-  if (csrfToken) {
-    headers.set("X-CSRF-Token", csrfToken);
-  }
-
-  const response = await fetch(
-    `${API_BASE_URL}/admin/payment-methods/upload-image`,
-    {
-      method: "POST",
-      headers,
-      body: formData,
-      credentials: "include",
-      cache: "no-store",
-    }
-  );
+  const response = await adminFetch("/admin/payment-methods/upload-image", {
+    method: "POST",
+    body: formData,
+  });
 
   if (!response.ok) {
-    const message = await parseErrorMessage(response);
+    const message = await parseApiErrorMessage(response);
     throw new AdminPaymentMethodsApiError(message, response.status);
   }
 
@@ -136,22 +95,165 @@ export async function uploadPaymentMethodImageApi(
 export async function deletePaymentMethodImageApi(
   imageKey: string
 ): Promise<void> {
-  const headers = new Headers({ "Content-Type": "application/json" });
-  const csrfToken = readCookie("rq_admin_csrf");
-  if (csrfToken) {
-    headers.set("X-CSRF-Token", csrfToken);
-  }
-
-  const response = await fetch(`${API_BASE_URL}/admin/payment-methods/image`, {
+  const response = await adminFetch("/admin/payment-methods/image", {
     method: "DELETE",
-    headers,
     body: JSON.stringify({ imageKey }),
-    credentials: "include",
-    cache: "no-store",
   });
 
   if (!response.ok && response.status !== 404) {
-    const message = await parseErrorMessage(response);
+    const message = await parseApiErrorMessage(response);
     throw new AdminPaymentMethodsApiError(message, response.status);
   }
+}
+
+function toPaymentMethodPayload(method: Partial<PaymentMethodConfig>) {
+  return {
+    ...(method.code !== undefined ? { code: method.code } : {}),
+    ...(method.nameAr !== undefined ? { nameAr: method.nameAr } : {}),
+    ...(method.nameEn !== undefined ? { nameEn: method.nameEn } : {}),
+    ...(method.description !== undefined
+      ? { description: method.description }
+      : {}),
+    ...(method.category !== undefined ? { category: method.category } : {}),
+    ...(method.currency !== undefined ? { currency: method.currency } : {}),
+    ...(method.conversionRate !== undefined
+      ? { conversionRate: method.conversionRate }
+      : {}),
+    ...(method.minAmount !== undefined ? { minAmount: method.minAmount } : {}),
+    ...(method.maxAmount !== undefined ? { maxAmount: method.maxAmount } : {}),
+    ...(method.feePercentage !== undefined
+      ? { feePercentage: method.feePercentage }
+      : {}),
+    ...(method.fixedFee !== undefined ? { fixedFee: method.fixedFee } : {}),
+    ...(method.feeText !== undefined ? { feeText: method.feeText } : {}),
+    ...(method.processingTimeLabel !== undefined
+      ? { processingTimeLabel: method.processingTimeLabel }
+      : {}),
+    ...(method.badgeText !== undefined ? { badgeText: method.badgeText } : {}),
+    ...(method.badgeTone !== undefined ? { badgeTone: method.badgeTone } : {}),
+    ...(method.icon !== undefined ? { icon: method.icon } : {}),
+    ...(method.imageUrl !== undefined ? { imageUrl: method.imageUrl } : {}),
+    ...(method.imageKey !== undefined ? { imageKey: method.imageKey } : {}),
+    ...(method.iconWrapperClass !== undefined
+      ? { iconWrapperClass: method.iconWrapperClass }
+      : {}),
+    ...(method.featuredGradient !== undefined
+      ? { featuredGradient: method.featuredGradient }
+      : {}),
+    ...(method.isActive !== undefined ? { isActive: method.isActive } : {}),
+    ...(method.displayOrder !== undefined
+      ? { displayOrder: method.displayOrder }
+      : {}),
+    ...(method.receiptUploadEnabled !== undefined
+      ? { receiptUploadEnabled: method.receiptUploadEnabled }
+      : {}),
+    ...(method.versionLabel !== undefined
+      ? { versionLabel: method.versionLabel }
+      : {}),
+    ...(method.warningText !== undefined
+      ? { warningText: method.warningText }
+      : {}),
+    ...(method.alertNotice !== undefined
+      ? { alertNotice: method.alertNotice }
+      : {}),
+    ...(method.smartRotationLimitText !== undefined
+      ? { smartRotationLimitText: method.smartRotationLimitText }
+      : {}),
+    ...(method.statsGrid !== undefined ? { statsGrid: method.statsGrid } : {}),
+    ...(method.notes !== undefined ? { notes: method.notes } : {}),
+    ...(method.receiverWallets !== undefined
+      ? { receiverWallets: method.receiverWallets }
+      : {}),
+    ...(method.fields !== undefined ? { fields: method.fields } : {}),
+    ...(method.verificationConfig !== undefined
+      ? { verificationConfig: method.verificationConfig }
+      : {}),
+  };
+}
+
+export async function fetchAdminPaymentMethodsApi(): Promise<
+  PaymentMethodConfig[]
+> {
+  const response = await adminFetch("/admin/payment-methods", {
+    method: "GET",
+  });
+  if (!response.ok) {
+    const message = await parseApiErrorMessage(response);
+    throw new AdminPaymentMethodsApiError(message, response.status);
+  }
+  const data = (await response.json()) as { methods?: PaymentMethodConfig[] };
+  return data.methods ?? [];
+}
+
+export async function createAdminPaymentMethodApi(
+  input: Partial<PaymentMethodConfig> & {
+    code: string;
+    nameAr: string;
+    category: PaymentMethodConfig["category"];
+  }
+): Promise<PaymentMethodConfig> {
+  const response = await adminFetch("/admin/payment-methods", {
+    method: "POST",
+    body: JSON.stringify(toPaymentMethodPayload(input)),
+  });
+  if (!response.ok) {
+    const message = await parseApiErrorMessage(response);
+    throw new AdminPaymentMethodsApiError(message, response.status);
+  }
+  const data = (await response.json()) as { method: PaymentMethodConfig };
+  return data.method;
+}
+
+export async function updateAdminPaymentMethodApi(
+  id: string,
+  input: Partial<PaymentMethodConfig>
+): Promise<PaymentMethodConfig> {
+  const response = await adminFetch(
+    `/admin/payment-methods/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(toPaymentMethodPayload(input)),
+    }
+  );
+  if (!response.ok) {
+    const message = await parseApiErrorMessage(response);
+    throw new AdminPaymentMethodsApiError(message, response.status);
+  }
+  const data = (await response.json()) as { method: PaymentMethodConfig };
+  return data.method;
+}
+
+export async function toggleAdminPaymentMethodStatusApi(
+  id: string,
+  isActive: boolean
+): Promise<PaymentMethodConfig> {
+  const response = await adminFetch(
+    `/admin/payment-methods/${encodeURIComponent(id)}/status`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ isActive }),
+    }
+  );
+  if (!response.ok) {
+    const message = await parseApiErrorMessage(response);
+    throw new AdminPaymentMethodsApiError(message, response.status);
+  }
+  const data = (await response.json()) as { method: PaymentMethodConfig };
+  return data.method;
+}
+
+export async function archiveAdminPaymentMethodApi(
+  id: string
+): Promise<{ archived: boolean }> {
+  const response = await adminFetch(
+    `/admin/payment-methods/${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
+    }
+  );
+  if (!response.ok) {
+    const message = await parseApiErrorMessage(response);
+    throw new AdminPaymentMethodsApiError(message, response.status);
+  }
+  return (await response.json()) as { archived: boolean };
 }
