@@ -4,7 +4,21 @@ import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { UserPageLayout } from "@/components/layout/UserPageLayout";
+import {
+  DigitalCardsGridSkeleton,
+  LoadMoreTrigger,
+} from "@/components/store/StorefrontProductSkeletons";
 import { DEMO_USER, USER_ROUTES } from "@/data/user-data";
+import {
+  resolveStoreAssetUrl,
+  type PublicStoreProduct,
+} from "@/lib/api/storefront";
+import {
+  useDebouncedProductSearch,
+  useInfiniteStoreProducts,
+  useIntersectionLoadMore,
+  useStorefrontSections,
+} from "@/lib/hooks/useStorefrontCatalog";
 import { isStoreProductAvailable } from "@/lib/mock/admin-store";
 
 type DigitalCardCategory =
@@ -792,6 +806,58 @@ interface SuccessOrderSummary {
   email: string;
 }
 
+function mapApiProductToDigitalCard(
+  product: PublicStoreProduct
+): DigitalCardProduct {
+  const packages = Array.isArray(product.packages) ? product.packages : [];
+  const basePrice =
+    product.singlePrice?.sellPrice ??
+    packages[0]?.sellPrice ??
+    product.sellPrice ??
+    0;
+  const resolvedImg =
+    resolveStoreAssetUrl(product.banner) || resolveStoreAssetUrl(product.logo);
+
+  return {
+    id: product.id,
+    nameAr: product.name,
+    nameEn: product.nameEn || "",
+    titleDisplay: product.nameEn
+      ? `${product.name} (${product.nameEn})`
+      : product.name,
+    category: "store",
+    searchKeywords: `${product.name} ${product.nameEn || ""}`,
+    description: product.description || "بطاقة رقمية معتمدة بتسليم فوري",
+    startingPriceEgp: Number(basePrice),
+    badgeText: product.fulfillment === "auto" ? "تسليم فوري" : "معتمد",
+    badgeTone: product.fulfillment === "auto" ? "mint" : "gold",
+    isFeatured: product.monthlySalesCount > 0,
+    imageUrl: resolvedImg,
+    denominations:
+      packages.length > 0
+        ? packages.map((pkg, idx) => ({
+            id: pkg.id,
+            valueLabel: pkg.amount || pkg.name,
+            titleAr: pkg.name,
+            description: pkg.bonus ? `مكافأة: ${pkg.bonus}` : product.name,
+            priceEgp: Number(pkg.sellPrice ?? basePrice),
+            group: idx === 0 ? "small" : idx <= 2 ? "popular" : "large",
+            isPopular: idx === 1,
+          }))
+        : [
+            {
+              id: `${product.id}-default`,
+              valueLabel: `${Number(basePrice)} ${product.currency || "EGP"}`,
+              titleAr: product.name,
+              description: product.description || "فئة قياسية",
+              priceEgp: Number(basePrice),
+              group: "popular",
+              isPopular: true,
+            },
+          ],
+  };
+}
+
 export default function DigitalCardsPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [activeCategory, setActiveCategory] =
@@ -827,19 +893,50 @@ export default function DigitalCardsPage() {
   const [successDialog, setSuccessDialog] =
     useState<SuccessOrderSummary | null>(null);
 
+  const { data: sections } = useStorefrontSections();
+  const matchedSectionId = useMemo(() => {
+    const found = sections?.find(
+      (s) =>
+        s.name.includes("بطاق") ||
+        s.name.toLowerCase().includes("card") ||
+        s.name.toLowerCase().includes("gift")
+    );
+    return found?.id;
+  }, [sections]);
+
+  const productsQuery = useInfiniteStoreProducts(matchedSectionId);
+  const searchState = useDebouncedProductSearch(searchQuery, matchedSectionId);
+  const sentinelRef = useIntersectionLoadMore({
+    hasNextPage: Boolean(productsQuery.hasNextPage) && !searchState.isSearchActive,
+    isFetchingNextPage: productsQuery.isFetchingNextPage,
+    fetchNextPage: productsQuery.fetchNextPage,
+  });
+
+  const apiCards = useMemo(() => {
+    const rawItems = searchState.isSearchActive
+      ? (searchState.data ?? [])
+      : (productsQuery.data?.pages.flatMap((p) => p.items) ?? []);
+    return rawItems.map(mapApiProductToDigitalCard);
+  }, [searchState.isSearchActive, searchState.data, productsQuery.data]);
+
+  const isCatalogLoading = searchState.isSearchActive
+    ? searchState.isLoading
+    : productsQuery.isLoading;
+
   const filteredProducts = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    return DIGITAL_CARDS_CATALOG.filter((card) => {
+    return apiCards.filter((card) => {
       const matchesCat =
         activeCategory === "all" || card.category === activeCategory;
       const matchesQuery =
+        searchState.isSearchActive ||
         !query ||
         card.titleDisplay.toLowerCase().includes(query) ||
         card.description.toLowerCase().includes(query) ||
         card.searchKeywords.toLowerCase().includes(query);
       return matchesCat && matchesQuery;
     });
-  }, [searchQuery, activeCategory]);
+  }, [apiCards, searchQuery, activeCategory, searchState.isSearchActive]);
 
   const filteredDenominations = useMemo(() => {
     if (!selectedProduct) return [];
@@ -1435,9 +1532,12 @@ export default function DigitalCardsPage() {
           </div>
 
           {/* 5. Digital Cards Matrix (4 Desktop / 3 Tablet / 2 Mobile) */}
-          {filteredProducts.length > 0 ? (
+          {isCatalogLoading ? (
+            <DigitalCardsGridSkeleton count={8} />
+          ) : filteredProducts.length > 0 ? (
+            <>
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-gutter">
-              {filteredProducts.map((card) => {
+              {filteredProducts.map((card, index) => {
                 const badgeClasses =
                   card.badgeTone === "gold"
                     ? "bg-primary-container text-on-primary-container"
@@ -1471,14 +1571,22 @@ export default function DigitalCardsPage() {
 
                     <div>
                       <div className="relative w-full h-40 sm:h-44 rounded-lg overflow-hidden mb-space-sm bg-surface-container-lowest flex items-center justify-center">
-                        <Image
-                          src={card.imageUrl}
-                          alt={card.titleDisplay}
-                          fill
-                          className={`object-cover transition-transform duration-300 ${
-                            isAvailable ? "group-hover:scale-105" : ""
-                          }`}
-                        />
+                        {card.imageUrl ? (
+                          <Image
+                            src={card.imageUrl}
+                            alt={card.titleDisplay}
+                            width={360}
+                            height={176}
+                            priority={index < 4}
+                            className={`w-full h-full object-cover transition-transform duration-300 ${
+                              isAvailable ? "group-hover:scale-105" : ""
+                            }`}
+                          />
+                        ) : (
+                          <span className="material-symbols-outlined text-[44px] text-primary-container">
+                            credit_card
+                          </span>
+                        )}
                         <div className="absolute inset-0 bg-gradient-to-t from-surface-container via-transparent to-transparent" />
                         <div className="absolute top-2.5 right-2.5 flex flex-col gap-1 items-end">
                           <span
@@ -1537,6 +1645,15 @@ export default function DigitalCardsPage() {
                 );
               })}
             </div>
+            {!searchState.isSearchActive && (
+              <LoadMoreTrigger
+                sentinelRef={sentinelRef}
+                hasNextPage={Boolean(productsQuery.hasNextPage)}
+                isFetchingNextPage={productsQuery.isFetchingNextPage}
+                onLoadMore={() => void productsQuery.fetchNextPage()}
+              />
+            )}
+            </>
           ) : (
             /* Empty Search Result Fallback */
             <div className="flex flex-col items-center justify-center py-space-xl text-center bg-surface-container rounded-xl border border-secondary-container/25">

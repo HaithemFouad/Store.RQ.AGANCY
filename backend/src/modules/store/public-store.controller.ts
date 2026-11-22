@@ -1,0 +1,41 @@
+import { Controller, Get, Query } from '@nestjs/common';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
+import {
+  PublicProductSearchQueryDto,
+  PublicProductsQueryDto,
+} from './dto/store.dto';
+import { StoreService } from './store.service';
+
+@ApiTags('Public Storefront')
+@Controller('store')
+export class PublicStoreController {
+  constructor(private readonly storeService: StoreService) {}
+
+  @Get('sections')
+  @ApiOperation({
+    summary: 'List active non-archived store sections for the public homepage',
+  })
+  async listActiveSections() {
+    const sections = await this.storeService.listPublicSections();
+    return { sections };
+  }
+
+  @Get('products')
+  @ApiOperation({
+    summary:
+      'List active non-archived store products with cursor-based pagination (default 20, max 50)',
+  })
+  async listProducts(@Query() query: PublicProductsQueryDto) {
+    return this.storeService.listPublicProducts(query);
+  }
+
+  @Get('products/search')
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @ApiOperation({
+    summary: 'Search active store products (minimum 2 characters, limited results)',
+  })
+  async searchProducts(@Query() query: PublicProductSearchQueryDto) {
+    return this.storeService.searchPublicProducts(query);
+  }
+}

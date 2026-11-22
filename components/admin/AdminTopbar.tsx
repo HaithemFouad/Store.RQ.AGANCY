@@ -1,7 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useAdminShell } from "@/app/admin/layout";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useAdminShell } from "@/components/admin/AdminShellProvider";
+import {
+  fetchAdminDashboardOverview,
+  type AdminDashboardOverview,
+} from "@/lib/api/admin-dashboard";
 import type { AdminDateRange } from "@/lib/mock/admin-overview";
 
 interface AdminTopbarProps {
@@ -9,11 +15,11 @@ interface AdminTopbarProps {
   isCollapsedDesktop: boolean;
   searchQuery: string;
   onSearchChange: (val: string) => void;
-  dateRange: AdminDateRange;
-  onDateRangeChange: (val: AdminDateRange) => void;
-  comparePrevious: boolean;
-  onComparePreviousChange: (val: boolean) => void;
-  onRefresh: () => void;
+  dateRange?: AdminDateRange;
+  onDateRangeChange?: (val: AdminDateRange) => void;
+  comparePrevious?: boolean;
+  onComparePreviousChange?: (val: boolean) => void;
+  onRefresh?: () => void;
 }
 
 export function AdminTopbar({
@@ -21,14 +27,71 @@ export function AdminTopbar({
   isCollapsedDesktop,
   searchQuery,
   onSearchChange,
-  dateRange,
-  onDateRangeChange,
-  comparePrevious,
-  onComparePreviousChange,
-  onRefresh,
 }: AdminTopbarProps) {
   const pathname = usePathname();
-  const { currentAdmin, logout } = useAdminShell();
+  const { currentAdmin, logout, refreshTick } = useAdminShell();
+
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifLoading, setNotifLoading] = useState(false);
+  const [overview, setOverview] = useState<AdminDashboardOverview | null>(null);
+  const notifContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const loadNotifications = useCallback(async () => {
+    setNotifLoading(true);
+    try {
+      const data = await fetchAdminDashboardOverview("30days");
+      setOverview(data);
+    } catch {
+      // Gracefully ignore if admin lacks overview permission or backend is unreachable
+    } finally {
+      setNotifLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!currentAdmin) return;
+    void loadNotifications();
+  }, [currentAdmin, refreshTick, loadNotifications]);
+
+  useEffect(() => {
+    if (!notifOpen) return;
+
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        notifContainerRef.current &&
+        !notifContainerRef.current.contains(event.target as Node)
+      ) {
+        setNotifOpen(false);
+      }
+    };
+
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setNotifOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [notifOpen]);
+
+  const handleToggleNotifications = () => {
+    const next = !notifOpen;
+    setNotifOpen(next);
+    if (next) {
+      void loadNotifications();
+    }
+  };
+
+  const pendingDepositsCount = overview?.kpis.pendingDepositsCount ?? 0;
+  const inProgressOrders = overview?.kpis.inProgressOrders ?? 0;
+  const failedOrders = overview?.kpis.failedOrders ?? 0;
+  const totalNotifications =
+    pendingDepositsCount + inProgressOrders + failedOrders;
 
   const handleLogout = () => {
     void logout();
@@ -43,49 +106,49 @@ export function AdminTopbar({
         : pathname?.startsWith("/admin/reports")
           ? "التقارير والتحليلات المالية"
           : pathname?.startsWith("/admin/admin-users")
-      ? "المستخدمون الإداريون (admin-users)"
-      : pathname?.startsWith("/admin/roles-permissions")
-        ? "الأدوار والصلاحيات (roles-permissions)"
-        : pathname?.startsWith("/admin/customers") ||
-        pathname?.startsWith("/admin/users")
-      ? "إدارة العملاء والمستخدمين"
-      : pathname?.startsWith("/admin/deposits")
-      ? "إدارة الإيداعات والفحص الجنائي للإيصالات"
-      : pathname?.startsWith("/admin/wallet")
-        ? "المحافظ والدفتر المالي"
-        : pathname?.startsWith("/admin/orders")
-    ? pathname.includes("/queue")
-      ? "الطلبات / طابور التنفيذ"
-      : pathname.includes("/rules")
-        ? "الطلبات / قواعد التنفيذ"
-        : pathname.includes("/review")
-          ? "الطلبات / بانتظار المراجعة"
-          : pathname.includes("/processing")
-            ? "الطلبات / قيد التنفيذ"
-            : pathname.includes("/completed")
-              ? "الطلبات / المكتملة"
-              : pathname.includes("/failed")
-                ? "الطلبات / المرفوضة والفاشلة"
-                : pathname.includes("/cancelled")
-                  ? "الطلبات / الملغاة"
-                  : pathname.includes("/refunded")
-                    ? "الطلبات / المستردة"
-                    : pathname !== "/admin/orders"
-                      ? "الطلبات / تفاصيل الطلب"
-                      : "إدارة الطلبات"
-    : pathname?.startsWith("/admin/provider")
-      ? "مزودو الخدمات والتكاملات"
-      : pathname?.startsWith("/admin/store")
-        ? pathname.includes("/products/new")
-          ? "المتجر / إضافة منتج جديد"
-          : pathname === "/admin/store/products"
-            ? "المتجر / إدارة المنتجات"
-            : pathname.includes("/edit")
-              ? "المتجر / تعديل منتج"
-              : pathname !== "/admin/store"
-                ? "المتجر / منتجات القسم"
-                : "المتجر"
-        : "نظرة عامة";
+            ? "المستخدمون الإداريون (admin-users)"
+            : pathname?.startsWith("/admin/roles-permissions")
+              ? "الأدوار والصلاحيات (roles-permissions)"
+              : pathname?.startsWith("/admin/customers") ||
+                  pathname?.startsWith("/admin/users")
+                ? "إدارة العملاء والمستخدمين"
+                : pathname?.startsWith("/admin/deposits")
+                  ? "إدارة الإيداعات والفحص الجنائي للإيصالات"
+                  : pathname?.startsWith("/admin/wallet")
+                    ? "المحافظ والدفتر المالي"
+                    : pathname?.startsWith("/admin/orders")
+                      ? pathname.includes("/queue")
+                        ? "الطلبات / طابور التنفيذ"
+                        : pathname.includes("/rules")
+                          ? "الطلبات / قواعد التنفيذ"
+                          : pathname.includes("/review")
+                            ? "الطلبات / بانتظار المراجعة"
+                            : pathname.includes("/processing")
+                              ? "الطلبات / قيد التنفيذ"
+                              : pathname.includes("/completed")
+                                ? "الطلبات / المكتملة"
+                                : pathname.includes("/failed")
+                                  ? "الطلبات / المرفوضة والفاشلة"
+                                  : pathname.includes("/cancelled")
+                                    ? "الطلبات / الملغاة"
+                                    : pathname.includes("/refunded")
+                                      ? "الطلبات / المستردة"
+                                      : pathname !== "/admin/orders"
+                                        ? "الطلبات / تفاصيل الطلب"
+                                        : "إدارة الطلبات"
+                      : pathname?.startsWith("/admin/provider")
+                        ? "مزودو الخدمات والتكاملات"
+                        : pathname?.startsWith("/admin/store")
+                          ? pathname.includes("/products/new")
+                            ? "المتجر / إضافة منتج جديد"
+                            : pathname === "/admin/store/products"
+                              ? "المتجر / إدارة المنتجات"
+                              : pathname.includes("/edit")
+                                ? "المتجر / تعديل منتج"
+                                : pathname !== "/admin/store"
+                                  ? "المتجر / منتجات القسم"
+                                  : "المتجر"
+                          : "نظرة عامة";
 
   return (
     <header
@@ -135,77 +198,144 @@ export function AdminTopbar({
           </div>
         </div>
 
-        {/* Left side: Date range, Compare toggle, Refresh, Notifications, Admin Profile */}
+        {/* Left side: Notifications, Admin Profile */}
         <div className="flex items-center gap-space-xs sm:gap-space-sm shrink-0">
-          <div className="hidden md:flex items-center gap-space-xs bg-surface-container-low px-space-sm py-1 rounded-xl border border-surface-container-highest/40">
-            <span className="material-symbols-outlined text-secondary text-[18px]">
-              calendar_today
-            </span>
-            <select
-              aria-label="نطاق التاريخ"
-              value={dateRange}
-              onChange={(e) =>
-                onDateRangeChange(e.target.value as AdminDateRange)
-              }
-              className="bg-transparent font-label-md text-label-md text-on-surface focus:outline-none cursor-pointer"
+          {/* Notifications Bell + Dropdown */}
+          <div ref={notifContainerRef} className="relative">
+            <button
+              type="button"
+              onClick={handleToggleNotifications}
+              title="الإشعارات"
+              aria-label="الإشعارات"
+              aria-expanded={notifOpen}
+              className={`relative w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                notifOpen
+                  ? "bg-primary-container/20 text-primary-container"
+                  : "bg-surface-container text-secondary hover:text-on-surface hover:bg-surface-container-high"
+              }`}
             >
-              <option className="bg-surface-container-high" value="today">
-                اليوم
-              </option>
-              <option className="bg-surface-container-high" value="7days">
-                آخر 7 أيام
-              </option>
-              <option className="bg-surface-container-high" value="30days">
-                آخر 30 يوم
-              </option>
-              <option className="bg-surface-container-high" value="this_month">
-                هذا الشهر
-              </option>
-              <option className="bg-surface-container-high" value="custom">
-                مخصص
-              </option>
-            </select>
+              <span className="material-symbols-outlined text-[18px]">
+                notifications
+              </span>
+              {totalNotifications > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-error text-on-error font-label-sm text-[9px] flex items-center justify-center font-bold">
+                  {totalNotifications > 99 ? "99+" : totalNotifications}
+                </span>
+              )}
+            </button>
+
+            {notifOpen && (
+              <div className="absolute left-0 mt-2 w-80 rounded-2xl bg-surface-container-low border border-surface-container-highest/50 shadow-2xl overflow-hidden z-50 text-xs">
+                <div className="px-4 py-3 border-b border-surface-container-highest/40 flex items-center justify-between">
+                  <span className="font-headline-sm font-black text-on-surface">
+                    الإشعارات والتنبيهات
+                  </span>
+                  {notifLoading && (
+                    <span className="material-symbols-outlined text-[16px] text-primary-container animate-spin">
+                      progress_activity
+                    </span>
+                  )}
+                </div>
+
+                {totalNotifications === 0 ? (
+                  <div className="p-6 text-center space-y-2 text-on-surface-variant">
+                    <span className="material-symbols-outlined text-[28px] text-secondary/70">
+                      notifications_none
+                    </span>
+                    <p className="font-bold text-on-surface">
+                      لا توجد إشعارات جديدة حالياً
+                    </p>
+                    <p className="text-[11px]">
+                      ستظهر هنا تنبيهات الإيداعات والطلبات التي تحتاج مراجعة.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-surface-container-highest/30 max-h-80 overflow-y-auto">
+                    {pendingDepositsCount > 0 && (
+                      <Link
+                        href="/admin/deposits"
+                        onClick={() => setNotifOpen(false)}
+                        className="flex items-center justify-between px-4 py-3 hover:bg-surface-container-high/60 transition-colors"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <span className="w-8 h-8 rounded-xl bg-tertiary/15 text-tertiary flex items-center justify-center">
+                            <span className="material-symbols-outlined text-[18px]">
+                              account_balance_wallet
+                            </span>
+                          </span>
+                          <div>
+                            <p className="font-bold text-on-surface">
+                              طلبات إيداع بانتظار المراجعة
+                            </p>
+                            <p className="text-[11px] text-on-surface-variant">
+                              اضغط لمراجعة الإيصالات والاعتماد
+                            </p>
+                          </div>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-full bg-tertiary/15 text-tertiary font-mono font-bold">
+                          {pendingDepositsCount}
+                        </span>
+                      </Link>
+                    )}
+
+                    {inProgressOrders > 0 && (
+                      <Link
+                        href="/admin/orders/queue"
+                        onClick={() => setNotifOpen(false)}
+                        className="flex items-center justify-between px-4 py-3 hover:bg-surface-container-high/60 transition-colors"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <span className="w-8 h-8 rounded-xl bg-primary-container/15 text-primary-container flex items-center justify-center">
+                            <span className="material-symbols-outlined text-[18px]">
+                              shopping_bag
+                            </span>
+                          </span>
+                          <div>
+                            <p className="font-bold text-on-surface">
+                              طلبات قيد المراجعة والتنفيذ
+                            </p>
+                            <p className="text-[11px] text-on-surface-variant">
+                              متابعة طابور تنفيذ الطلبات
+                            </p>
+                          </div>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-full bg-primary-container/15 text-primary-container font-mono font-bold">
+                          {inProgressOrders}
+                        </span>
+                      </Link>
+                    )}
+
+                    {failedOrders > 0 && (
+                      <Link
+                        href="/admin/orders/failed"
+                        onClick={() => setNotifOpen(false)}
+                        className="flex items-center justify-between px-4 py-3 hover:bg-surface-container-high/60 transition-colors"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <span className="w-8 h-8 rounded-xl bg-error/15 text-error flex items-center justify-center">
+                            <span className="material-symbols-outlined text-[18px]">
+                              error
+                            </span>
+                          </span>
+                          <div>
+                            <p className="font-bold text-on-surface">
+                              طلبات فاشلة أو مرفوضة
+                            </p>
+                            <p className="text-[11px] text-on-surface-variant">
+                              يرجى المراجعة أو إعادة التنفيذ
+                            </p>
+                          </div>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-full bg-error/15 text-error font-mono font-bold">
+                          {failedOrders}
+                        </span>
+                      </Link>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
-
-          <div className="hidden xl:flex items-center gap-space-xs px-2 py-1">
-            <label
-              htmlFor="admin-comp-toggle"
-              className="font-label-sm text-label-sm text-secondary cursor-pointer select-none"
-            >
-              مقارنة بالفترة السابقة
-            </label>
-            <input
-              id="admin-comp-toggle"
-              type="checkbox"
-              checked={comparePrevious}
-              onChange={(e) => onComparePreviousChange(e.target.checked)}
-              className="accent-primary-container cursor-pointer w-4 h-4 rounded"
-            />
-          </div>
-
-          <button
-            type="button"
-            onClick={onRefresh}
-            title="تحديث البيانات"
-            aria-label="تحديث البيانات"
-            className="w-9 h-9 rounded-xl bg-surface-container flex items-center justify-center text-secondary hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-[18px]">sync</span>
-          </button>
-
-          <button
-            type="button"
-            title="الإشعارات"
-            aria-label="الإشعارات"
-            className="relative w-9 h-9 rounded-xl bg-surface-container flex items-center justify-center text-secondary hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-[18px]">
-              notifications
-            </span>
-            <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-error text-on-error font-label-sm text-[9px] flex items-center justify-center font-bold">
-              4
-            </span>
-          </button>
 
           <div className="flex items-center gap-space-sm bg-surface-container-low pl-space-sm pr-1.5 py-1 rounded-xl border border-surface-container-highest/30">
             <div className="w-8 h-8 rounded-full bg-primary flex items-center justify-center shrink-0">

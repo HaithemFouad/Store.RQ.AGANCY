@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useAdminShell } from "@/app/admin/layout";
+import { useAdminShell } from "@/components/admin/AdminShellProvider";
 import { AdminCharts } from "@/components/admin/AdminCharts";
+import { AdminPageSkeleton } from "@/components/admin/AdminStateFeedback";
 import { AdminStatusBadge } from "@/components/admin/AdminStatusBadge";
 import {
   AdminDashboardApiError,
@@ -84,6 +85,10 @@ export default function AdminOverviewPage() {
       `إجراء رفض الإيداع ${dep.depositId} يتطلب ربط واجهة الإيداعات بالخادم`
     );
   };
+
+  if (isLoading) {
+    return <AdminPageSkeleton variant="dashboard" />;
+  }
 
   return (
     <div className="flex flex-col w-full space-y-space-lg text-on-surface">

@@ -5,7 +5,21 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { UserPageLayout } from "@/components/layout/UserPageLayout";
+import {
+  GamesGridSkeleton,
+  LoadMoreTrigger,
+} from "@/components/store/StorefrontProductSkeletons";
 import { USER_ROUTES } from "@/data/user-data";
+import {
+  resolveStoreAssetUrl,
+  type PublicStoreProduct,
+} from "@/lib/api/storefront";
+import {
+  useDebouncedProductSearch,
+  useInfiniteStoreProducts,
+  useIntersectionLoadMore,
+  useStorefrontSections,
+} from "@/lib/hooks/useStorefrontCatalog";
 import { isStoreProductAvailable } from "@/lib/mock/admin-store";
 
 type GameCategoryFilter =
@@ -227,6 +241,38 @@ const GAMES_CATALOG: GameItem[] = [
   },
 ];
 
+function mapApiProductToGameItem(product: PublicStoreProduct): GameItem {
+  const priceEgp =
+    product.singlePrice?.sellPrice ??
+    product.packages?.[0]?.sellPrice ??
+    product.sellPrice ??
+    0;
+  const premiumEgp =
+    product.packages?.[1]?.sellPrice ??
+    product.packages?.[0]?.sellPrice ??
+    priceEgp;
+  const unit = product.currency === "EGP" ? "ج.م" : product.currency || "USD";
+  const resolvedImg =
+    resolveStoreAssetUrl(product.banner) || resolveStoreAssetUrl(product.logo);
+
+  return {
+    id: product.id,
+    titleAr: product.name,
+    subtitle: product.nameEn || product.description || "شحن فوري ومباشر",
+    startingPrice: `${Number(priceEgp).toLocaleString("en-US")} ${unit}`,
+    categories: ["mobile"],
+    searchKeywords: `${product.name} ${product.nameEn || ""}`,
+    imageUrl: resolvedImg,
+    topBadgeText: product.fulfillment === "auto" ? "تسليم فوري" : "معتمد",
+    topBadgeIcon: product.fulfillment === "auto" ? "bolt" : "verified",
+    topBadgeTone: product.fulfillment === "auto" ? "mint" : "gold",
+    bottomBadgeText: product.isAvailableForPurchase ? "متاح الآن" : "غير متاح",
+    isFeatured: product.monthlySalesCount > 0,
+    modalSubtitle: product.description || product.nameEn || "باقات الشحن",
+    premiumPrice: `${Number(premiumEgp).toLocaleString("en-US")} ${unit}`,
+  };
+}
+
 export default function GamesCatalogPage() {
   const router = useRouter();
   const [searchQuery, setSearchQuery] = useState("");
@@ -252,19 +298,47 @@ export default function GamesCatalogPage() {
     };
   }, []);
 
+  const { data: sections } = useStorefrontSections();
+  const matchedSectionId = useMemo(() => {
+    const found = sections?.find(
+      (s) => s.name.includes("ألعاب") || s.name.toLowerCase().includes("game")
+    );
+    return found?.id;
+  }, [sections]);
+
+  const productsQuery = useInfiniteStoreProducts(matchedSectionId);
+  const searchState = useDebouncedProductSearch(searchQuery, matchedSectionId);
+  const sentinelRef = useIntersectionLoadMore({
+    hasNextPage: Boolean(productsQuery.hasNextPage) && !searchState.isSearchActive,
+    isFetchingNextPage: productsQuery.isFetchingNextPage,
+    fetchNextPage: productsQuery.fetchNextPage,
+  });
+
+  const apiGames = useMemo(() => {
+    const rawItems = searchState.isSearchActive
+      ? (searchState.data ?? [])
+      : (productsQuery.data?.pages.flatMap((p) => p.items) ?? []);
+    return rawItems.map(mapApiProductToGameItem);
+  }, [searchState.isSearchActive, searchState.data, productsQuery.data]);
+
+  const isCatalogLoading = searchState.isSearchActive
+    ? searchState.isLoading
+    : productsQuery.isLoading;
+
   const filteredGames = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    return GAMES_CATALOG.filter((game) => {
+    return apiGames.filter((game) => {
       const matchesCat =
         activeFilter === "all" || game.categories.includes(activeFilter);
       const matchesQuery =
+        searchState.isSearchActive ||
         !query ||
         game.titleAr.toLowerCase().includes(query) ||
         game.subtitle.toLowerCase().includes(query) ||
         game.searchKeywords.toLowerCase().includes(query);
       return matchesCat && matchesQuery;
     });
-  }, [searchQuery, activeFilter]);
+  }, [apiGames, searchQuery, activeFilter, searchState.isSearchActive]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -495,9 +569,12 @@ export default function GamesCatalogPage() {
       </div>
 
       {/* 5. Games Grid (4 cols desktop, 3 tablet, 2 mobile) */}
-      {filteredGames.length > 0 ? (
+      {isCatalogLoading ? (
+        <GamesGridSkeleton count={8} />
+      ) : filteredGames.length > 0 ? (
+        <>
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 md:gap-6">
-          {filteredGames.map((game) => {
+          {filteredGames.map((game, index) => {
             const topBadgeStyle =
               game.topBadgeTone === "gold"
                 ? "bg-primary-container text-on-primary-container"
@@ -530,14 +607,24 @@ export default function GamesCatalogPage() {
                 <div>
                   {/* Visual Artwork Header */}
                   <div className="relative w-full h-44 overflow-hidden bg-surface-container-highest">
-                    <Image
-                      src={game.imageUrl}
-                      alt={game.titleAr}
-                      fill
-                      className={`object-cover transition-transform duration-500 ${
-                        isAvailable ? "group-hover:scale-105" : ""
-                      }`}
-                    />
+                    {game.imageUrl ? (
+                      <Image
+                        src={game.imageUrl}
+                        alt={game.titleAr}
+                        width={400}
+                        height={176}
+                        priority={index < 4}
+                        className={`w-full h-full object-cover transition-transform duration-500 ${
+                          isAvailable ? "group-hover:scale-105" : ""
+                        }`}
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-primary-container">
+                        <span className="material-symbols-outlined text-[48px]">
+                          sports_esports
+                        </span>
+                      </div>
+                    )}
                     <div className="absolute inset-0 bg-gradient-to-t from-surface-container via-surface-container/40 to-transparent" />
 
                     {/* Top Badge */}
@@ -626,6 +713,15 @@ export default function GamesCatalogPage() {
             );
           })}
         </div>
+        {!searchState.isSearchActive && (
+          <LoadMoreTrigger
+            sentinelRef={sentinelRef}
+            hasNextPage={Boolean(productsQuery.hasNextPage)}
+            isFetchingNextPage={productsQuery.isFetchingNextPage}
+            onLoadMore={() => void productsQuery.fetchNextPage()}
+          />
+        )}
+        </>
       ) : (
         /* Empty State */
         <div className="flex flex-col items-center justify-center p-12 text-center bg-surface-container rounded-2xl border border-secondary-container/25">

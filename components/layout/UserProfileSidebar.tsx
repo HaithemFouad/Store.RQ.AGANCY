@@ -14,10 +14,18 @@ export function UserProfileSidebar({ user }: UserProfileSidebarProps) {
         {/* Neutral Avatar Placeholder with Active Status Dot */}
         <div className="relative shrink-0">
           <div className="w-12 h-12 rounded-full bg-surface-container-lowest p-0.5 border border-primary-container/50 shadow-[0_0_15px_rgba(255,196,0,0.2)] flex items-center justify-center">
-            <div className="w-full h-full rounded-full bg-surface-container flex items-center justify-center text-primary-container">
-              <span className="material-symbols-outlined text-[26px]">
-                account_circle
-              </span>
+            <div className="w-full h-full rounded-full bg-surface-container flex items-center justify-center text-primary-container overflow-hidden">
+              {user.avatarUrl ? (
+                <img
+                  src={user.avatarUrl}
+                  alt={user.name}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <span className="material-symbols-outlined text-[26px]">
+                  account_circle
+                </span>
+              )}
             </div>
           </div>
           <span
@@ -38,11 +46,20 @@ export function UserProfileSidebar({ user }: UserProfileSidebarProps) {
           >
             {user.email}
           </span>
-          <div className="mt-1 flex items-center gap-1.5">
+          <div className="mt-1 flex items-center gap-1.5 flex-wrap">
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-tertiary-container/15 text-tertiary font-label-sm text-label-sm font-bold">
               <span className="w-1.5 h-1.5 rounded-full bg-tertiary-container animate-pulse" />
               <span>{user.accountStatusLabel}</span>
             </span>
+            {user.customerCode && (
+              <span
+                dir="ltr"
+                title="معرف المستخدم"
+                className="inline-flex items-center px-2 py-0.5 rounded-full bg-primary-container/15 border border-primary-container/30 text-primary-container font-mono text-[11px] font-bold"
+              >
+                {user.customerCode}
+              </span>
+            )}
           </div>
         </div>
       </div>

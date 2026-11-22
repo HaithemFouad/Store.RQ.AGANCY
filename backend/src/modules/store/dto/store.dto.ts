@@ -4,9 +4,11 @@ import {
   IsArray,
   IsBoolean,
   IsIn,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
+  MaxLength,
   Min,
   MinLength,
   ValidateNested,
@@ -352,4 +354,37 @@ export class BulkUpdateProductStatusDto {
 
   @IsIn(['activate', 'deactivate'])
   action!: 'activate' | 'deactivate';
+}
+
+export class PublicProductsQueryDto {
+  @IsOptional()
+  @IsString()
+  cursor?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  limit?: number;
+
+  @IsOptional()
+  @IsString()
+  sectionId?: string;
+}
+
+export class PublicProductSearchQueryDto {
+  @IsString({ message: 'يرجى إدخال نص البحث.' })
+  @MinLength(2, { message: 'يجب إدخال حرفين على الأقل للبحث.' })
+  @MaxLength(80, { message: 'نص البحث طويل جداً.' })
+  q!: string;
+
+  @IsOptional()
+  @IsString()
+  sectionId?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  limit?: number;
 }

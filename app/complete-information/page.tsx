@@ -9,6 +9,7 @@ import {
   AuthFloatingSupportButton,
 } from "@/components/auth/AuthShared";
 import { useRegistration } from "@/components/auth/RegistrationContext";
+import { startCustomerRegistrationApi } from "@/lib/api/customer-auth";
 import { STORE_CONFIG } from "@/lib/config";
 
 interface CountryOption {
@@ -43,6 +44,7 @@ export default function CompleteInformationPage() {
   const { data, updateData } = useRegistration();
   const [isCountryOpen, setIsCountryOpen] = useState(false);
   const [phoneError, setPhoneError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const dropdownContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -67,8 +69,9 @@ export default function CompleteInformationPage() {
     setIsCountryOpen(false);
   };
 
-  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (submitting) return;
     setPhoneError(null);
 
     const sanitizedPhone = data.phoneNumber.replace(/\s+/g, "");
@@ -77,9 +80,40 @@ export default function CompleteInformationPage() {
       return;
     }
 
-    // TODO(BACKEND): Persist completed profile fields (country, phone, currency, referralCode)
-    // and trigger verification email dispatch on the server.
-    router.push("/email-confirmation");
+    if (
+      !data.firstName.trim() ||
+      !data.lastName.trim() ||
+      !data.email.trim() ||
+      !data.username.trim() ||
+      !data.password
+    ) {
+      setPhoneError("بيانات التسجيل الأساسية غير مكتملة، يرجى العودة للخطوة السابقة.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await startCustomerRegistrationApi({
+        firstName: data.firstName.trim(),
+        lastName: data.lastName.trim(),
+        email: data.email.trim(),
+        username: data.username.trim(),
+        password: data.password,
+        countryName: data.countryName,
+        phone: `${data.countryDialCode}${sanitizedPhone}`,
+        currency: data.currency,
+        referralCode: data.referralCode.trim(),
+      });
+      router.push("/email-confirmation");
+    } catch (err) {
+      setPhoneError(
+        err instanceof Error
+          ? err.message
+          : "تعذر إرسال رمز التحقق، يرجى المحاولة مرة أخرى."
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const isPhoneValidLength = data.phoneNumber.trim().length >= 7;
@@ -334,13 +368,18 @@ export default function CompleteInformationPage() {
               <div className="pt-3">
                 <button
                   type="submit"
-                  className={`w-full flex items-center justify-center gap-2 bg-tertiary-container hover:brightness-110 active:scale-[0.99] text-on-tertiary-container font-label-lg text-label-lg py-3.5 px-6 rounded-xl transition-all cursor-pointer ${
+                  disabled={submitting}
+                  className={`w-full flex items-center justify-center gap-2 bg-tertiary-container hover:brightness-110 active:scale-[0.99] text-on-tertiary-container font-label-lg text-label-lg py-3.5 px-6 rounded-xl transition-all cursor-pointer disabled:opacity-60 ${
                     isPhoneValidLength
                       ? "shadow-[0_4px_25px_rgba(68,232,147,0.45)]"
                       : "shadow-[0_4px_25px_rgba(68,232,147,0.3)]"
                   }`}
                 >
-                  <span>إتمام وإنشاء الحساب</span>
+                  <span>
+                    {submitting
+                      ? "جاري إرسال رمز التحقق..."
+                      : "إتمام وإنشاء الحساب"}
+                  </span>
                   <span
                     className="material-symbols-outlined text-lg"
                     style={{ transform: "rotate(180deg)" }}

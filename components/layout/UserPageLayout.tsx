@@ -8,11 +8,13 @@ import { AppHeader } from "@/components/layout/AppHeader";
 import { RegisteredUserSidebar } from "@/components/layout/RegisteredUserSidebar";
 import { WhatsAppFloatingButton } from "@/components/layout/WhatsAppFloatingButton";
 import { DEMO_USER, USER_ROUTES } from "@/data/user-data";
+import type { DemoUser } from "@/types/store";
 
 interface UserPageLayoutProps {
   children: ReactNode;
   showAnnouncementBar?: boolean;
   maxWidthClass?: string;
+  user?: DemoUser;
 }
 
 /**
@@ -24,6 +26,7 @@ export function UserPageLayout({
   children,
   showAnnouncementBar = true,
   maxWidthClass = "max-w-[1400px]",
+  user = DEMO_USER,
 }: UserPageLayoutProps) {
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isDesktopSidebarOpen, setIsDesktopSidebarOpen] = useState(true);
@@ -32,7 +35,7 @@ export function UserPageLayout({
     <div className="min-h-screen bg-surface text-on-surface">
       {/* Right Sidebar for Registered User */}
       <RegisteredUserSidebar
-        user={DEMO_USER}
+        user={user}
         isOpenMobile={isMobileSidebarOpen}
         onCloseMobile={() => setIsMobileSidebarOpen(false)}
         isOpenDesktop={isDesktopSidebarOpen}
@@ -51,14 +54,14 @@ export function UserPageLayout({
           onToggleDesktopSidebar={() =>
             setIsDesktopSidebarOpen((prev) => !prev)
           }
-          user={DEMO_USER}
+          user={user}
         />
 
         <main className="w-full pt-16 bg-surface flex-1">
           <div className="flex flex-col w-full">
             {showAnnouncementBar && (
               <AnnouncementBar
-                walletBalance={DEMO_USER.walletBalance}
+                walletBalance={user.walletBalance}
                 addBalanceHref={USER_ROUTES.charge}
               />
             )}

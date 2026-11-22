@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AdminPageSkeleton } from "@/components/admin/AdminStateFeedback";
 import {
   Area,
@@ -13,112 +13,73 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { getCustomers } from "@/lib/data/customers";
-import { getDepositRequests } from "@/lib/data/wallet-finance";
-import { getAdminOrders } from "@/lib/mock/admin-orders";
+import {
+  fetchAdminReportsOverviewApi,
+  type AdminReportsOverview,
+  type ReportDateRangeKey,
+} from "@/lib/api/admin-reports";
 
-type DateRangeKey = "today" | "7days" | "30days" | "year";
-
-const SALES_SERIES: Record<
-  DateRangeKey,
-  Array<{ label: string; sales: number; profit: number; deposits: number }>
-> = {
-  today: [
-    { label: "08:00", sales: 1200, profit: 190, deposits: 1500 },
-    { label: "12:00", sales: 3450, profit: 540, deposits: 4200 },
-    { label: "16:00", sales: 4900, profit: 780, deposits: 5600 },
-    { label: "20:00", sales: 7800, profit: 1240, deposits: 8900 },
-    { label: "23:59", sales: 9420, profit: 1510, deposits: 10200 },
-  ],
-  "7days": [
-    { label: "السبت", sales: 14200, profit: 2270, deposits: 16500 },
-    { label: "الأحد", sales: 16800, profit: 2680, deposits: 19200 },
-    { label: "الإثنين", sales: 15400, profit: 2460, deposits: 17100 },
-    { label: "الثلاثاء", sales: 19600, profit: 3130, deposits: 22000 },
-    { label: "الأربعاء", sales: 21300, profit: 3400, deposits: 24500 },
-    { label: "الخميس", sales: 25800, profit: 4120, deposits: 28900 },
-    { label: "الجمعة", sales: 28400, profit: 4540, deposits: 31200 },
-  ],
-  "30days": [
-    { label: "الأسبوع 1", sales: 92400, profit: 14780, deposits: 104000 },
-    { label: "الأسبوع 2", sales: 108600, profit: 17370, deposits: 118500 },
-    { label: "الأسبوع 3", sales: 121900, profit: 19500, deposits: 134000 },
-    { label: "الأسبوع 4", sales: 146500, profit: 23440, deposits: 159200 },
-  ],
-  year: [
-    { label: "Q1", sales: 980000, profit: 156800, deposits: 1050000 },
-    { label: "Q2", sales: 1240000, profit: 198400, deposits: 1320000 },
-    { label: "Q3", sales: 1510000, profit: 241600, deposits: 1640000 },
-    { label: "Q4", sales: 1890000, profit: 302400, deposits: 2010000 },
-  ],
-};
+type DateRangeKey = ReportDateRangeKey;
 
 const money = (v: number) =>
   `${Number(v || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} ج.م`;
 
 export function ReportsManagement() {
   const [initialLoading, setInitialLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [range, setRange] = useState<DateRangeKey>("30days");
+  const [report, setReport] = useState<AdminReportsOverview | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  const loadReport = useCallback(
+    async (selectedRange: DateRangeKey, isInitial: boolean) => {
+      if (isInitial) {
+        setInitialLoading(true);
+      } else {
+        setRefreshing(true);
+      }
+      setLoadError(null);
+      try {
+        const data = await fetchAdminReportsOverviewApi(selectedRange);
+        setReport(data);
+      } catch (err) {
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : "تعذر تحميل بيانات التقارير المالية."
+        );
+      } finally {
+        setInitialLoading(false);
+        setRefreshing(false);
+      }
+    },
+    []
+  );
+
   useEffect(() => {
-    const timer = setTimeout(() => setInitialLoading(false), 220);
-    return () => clearTimeout(timer);
-  }, []);
+    void loadReport(range, report === null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [range, loadReport]);
 
-  const orders = useMemo(() => getAdminOrders(), []);
-  const deposits = useMemo(() => getDepositRequests(), []);
-  const customers = useMemo(() => getCustomers(), []);
-
-  const series = SALES_SERIES[range];
-
-  const totalSales = series.reduce((s, x) => s + x.sales, 0);
-  const totalProfit = series.reduce((s, x) => s + x.profit, 0);
-  const totalDeposits = series.reduce((s, x) => s + x.deposits, 0);
-  const profitMarginPct =
-    totalSales > 0 ? ((totalProfit / totalSales) * 100).toFixed(1) : "0";
-
-  const providerPerf = useMemo(() => {
-    const map = new Map<
-      string,
-      { provider: string; orders: number; completed: number; revenue: number }
-    >();
-    for (const o of orders) {
-      const key = o.providerName || "تنفيذ يدوي";
-      const cur = map.get(key) || {
-        provider: key,
-        orders: 0,
-        completed: 0,
-        revenue: 0,
-      };
-      cur.orders += 1;
-      if (o.status === "completed") cur.completed += 1;
-      cur.revenue += o.finalPrice;
-      map.set(key, cur);
-    }
-    return Array.from(map.values());
-  }, [orders]);
-
-  const paymentGatewaysPerf = useMemo(() => {
-    const map = new Map<
-      string,
-      { method: string; count: number; approvedAmount: number }
-    >();
-    for (const d of deposits) {
-      const cur = map.get(d.paymentMethod) || {
-        method: d.paymentMethod,
-        count: 0,
-        approvedAmount: 0,
-      };
-      cur.count += 1;
-      if (d.status === "approved") cur.approvedAmount += d.amount;
-      map.set(d.paymentMethod, cur);
-    }
-    return Array.from(map.values());
-  }, [deposits]);
+  const series = report?.series ?? [];
+  const totalSales = report?.kpis.totalSales ?? 0;
+  const totalProfit = report?.kpis.totalProfit ?? 0;
+  const totalDeposits = report?.kpis.totalDeposits ?? 0;
+  const profitMarginPct = String(report?.kpis.profitMarginPct ?? 0);
+  const depositsCount = report?.kpis.depositsCount ?? 0;
+  const totalCustomers = report?.kpis.totalCustomers ?? 0;
+  const ordersCount = report?.kpis.ordersCount ?? 0;
+  const providerPerf = report?.providerPerf ?? [];
+  const paymentGatewaysPerf = report?.paymentGatewaysPerf ?? [];
 
   const handleExportCsv = () => {
-    const headers = ["الفترة", "المبيعات (ج.م)", "صافي الربح (ج.م)", "الإيداعات (ج.م)"];
+    const headers = [
+      "الفترة",
+      "المبيعات (ج.م)",
+      "صافي الربح (ج.م)",
+      "الإيداعات (ج.م)",
+    ];
     const rows = series.map((r) => [r.label, r.sales, r.profit, r.deposits]);
     const csv =
       "\uFEFF" +
@@ -137,6 +98,32 @@ export function ReportsManagement() {
 
   if (initialLoading) {
     return <AdminPageSkeleton variant="dashboard" />;
+  }
+
+  if (loadError && !report) {
+    return (
+      <div className="rounded-3xl border border-error/30 bg-surface-container-low p-10 text-center space-y-4">
+        <span className="material-symbols-outlined text-[40px] text-error">
+          error
+        </span>
+        <div className="space-y-1">
+          <h2 className="font-headline-md text-base font-black text-on-surface">
+            تعذر تحميل مركز التقارير
+          </h2>
+          <p className="text-xs text-on-surface-variant max-w-md mx-auto">
+            {loadError}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadReport(range, true)}
+          className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-primary-container text-on-primary-container text-xs font-black cursor-pointer"
+        >
+          <span className="material-symbols-outlined text-[18px]">refresh</span>
+          <span>إعادة المحاولة</span>
+        </button>
+      </div>
+    );
   }
 
   return (
@@ -181,8 +168,9 @@ export function ReportsManagement() {
               <button
                 key={k}
                 type="button"
+                disabled={refreshing}
                 onClick={() => setRange(k)}
-                className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer ${
+                className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer disabled:opacity-60 ${
                   range === k
                     ? "bg-primary-container text-on-primary-container"
                     : "text-on-surface-variant hover:text-on-surface"
@@ -240,7 +228,7 @@ export function ReportsManagement() {
             {money(totalDeposits)}
           </strong>
           <span className="text-[11px] text-on-surface-variant">
-            {deposits.length} طلب إيداع مسجل حالياً
+            {depositsCount} طلب إيداع مسجل حالياً
           </span>
         </div>
 
@@ -249,10 +237,10 @@ export function ReportsManagement() {
             إجمالي العملاء والموزعين
           </span>
           <strong className="block font-headline-md text-xl md:text-2xl font-black text-primary-container tabular-nums">
-            {customers.length} عميل
+            {totalCustomers} عميل
           </strong>
           <span className="text-[11px] text-on-surface-variant">
-            {orders.length} طلبات نشطة وأرشيف
+            {ordersCount} طلبات في الفترة المحددة
           </span>
         </div>
       </div>
@@ -359,23 +347,34 @@ export function ReportsManagement() {
               </tr>
             </thead>
             <tbody>
-              {providerPerf.map((p) => (
-                <tr
-                  key={p.provider}
-                  className="border-b border-surface-container-highest/25"
-                >
-                  <td className="px-4 py-3 font-bold text-on-surface">
-                    {p.provider}
-                  </td>
-                  <td className="px-4 py-3">{p.orders}</td>
-                  <td className="px-4 py-3 text-tertiary font-bold">
-                    {p.completed}
-                  </td>
-                  <td className="px-4 py-3 font-black text-primary-container">
-                    {money(p.revenue)}
+              {providerPerf.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={4}
+                    className="px-4 py-8 text-center text-on-surface-variant"
+                  >
+                    لا توجد طلبات مسجلة في هذه الفترة.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                providerPerf.map((p) => (
+                  <tr
+                    key={p.provider}
+                    className="border-b border-surface-container-highest/25"
+                  >
+                    <td className="px-4 py-3 font-bold text-on-surface">
+                      {p.provider}
+                    </td>
+                    <td className="px-4 py-3">{p.orders}</td>
+                    <td className="px-4 py-3 text-tertiary font-bold">
+                      {p.completed}
+                    </td>
+                    <td className="px-4 py-3 font-black text-primary-container">
+                      {money(p.revenue)}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
@@ -396,20 +395,31 @@ export function ReportsManagement() {
               </tr>
             </thead>
             <tbody>
-              {paymentGatewaysPerf.map((g) => (
-                <tr
-                  key={g.method}
-                  className="border-b border-surface-container-highest/25"
-                >
-                  <td className="px-4 py-3 font-bold text-on-surface">
-                    {g.method}
-                  </td>
-                  <td className="px-4 py-3">{g.count}</td>
-                  <td className="px-4 py-3 font-black text-tertiary">
-                    {money(g.approvedAmount)}
+              {paymentGatewaysPerf.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={3}
+                    className="px-4 py-8 text-center text-on-surface-variant"
+                  >
+                    لا توجد طلبات إيداع مسجلة في هذه الفترة.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                paymentGatewaysPerf.map((g) => (
+                  <tr
+                    key={g.method}
+                    className="border-b border-surface-container-highest/25"
+                  >
+                    <td className="px-4 py-3 font-bold text-on-surface">
+                      {g.method}
+                    </td>
+                    <td className="px-4 py-3">{g.count}</td>
+                    <td className="px-4 py-3 font-black text-tertiary">
+                      {money(g.approvedAmount)}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

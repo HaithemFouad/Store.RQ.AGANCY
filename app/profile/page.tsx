@@ -1,78 +1,187 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import type { ChangeEvent, FormEvent } from "react";
 import { useEffect, useState } from "react";
 import { UserPageLayout } from "@/components/layout/UserPageLayout";
 import { DEMO_USER, USER_ROUTES } from "@/data/user-data";
 import {
-  getCustomerById,
-  hydrateCustomersFromStorage,
-  updateCustomerApiSettings,
-  type CustomerRecord,
-} from "@/lib/data/customers";
+  getCustomerMeApi,
+  removeCustomerAvatarApi,
+  resolveCustomerAssetUrl,
+  updateCustomerProfileApi,
+  uploadCustomerAvatarApi,
+  type CustomerProfile,
+} from "@/lib/api/customer-auth";
+import type { DemoUser } from "@/types/store";
+
+function formatWalletBalance(balance: number, currency: string): string {
+  const formatted = Number(balance || 0).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const unit = currency === "EGP" ? "ج.م" : currency || "USD";
+  return `${formatted} ${unit}`;
+}
+
+function mapCustomerToUser(customer: CustomerProfile): DemoUser {
+  return {
+    id: customer.id,
+    customerCode: customer.customerCode,
+    name:
+      customer.displayName ||
+      `${customer.firstName} ${customer.lastName}`.trim() ||
+      customer.username,
+    firstName: customer.firstName,
+    lastName: customer.lastName,
+    email: customer.email,
+    username: customer.username,
+    walletBalance: formatWalletBalance(
+      customer.walletBalance ?? 0,
+      customer.currency
+    ),
+    accountStatusLabel: "نشط",
+    accountStatus: "Active",
+    identityVerification: customer.kycVerified ? "Verified" : "Not verified",
+    identityVerificationLabel: customer.kycVerified ? "موثّق" : "غير موثّق",
+    apiEnabled: customer.apiEnabled,
+    avatarUrl: resolveCustomerAssetUrl(customer.avatarUrl),
+  };
+}
 
 export default function ProfilePage() {
-  const [firstName, setFirstName] = useState(DEMO_USER.firstName);
-  const [lastName, setLastName] = useState(DEMO_USER.lastName);
-  const [email, setEmail] = useState(DEMO_USER.email);
-  const [username, setUsername] = useState(DEMO_USER.username);
-  const [phoneNumber, setPhoneNumber] = useState("+20 109 845 1230");
-  const [avatarFileName, setAvatarFileName] = useState<string | null>(null);
+  const router = useRouter();
+  const [authChecking, setAuthChecking] = useState(true);
+  const [customer, setCustomer] = useState<CustomerProfile | null>(null);
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
+  const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
+  const [phoneNumber, setPhoneNumber] = useState("");
+  const [avatarUrl, setAvatarUrl] = useState<string | undefined>(undefined);
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [errorNotice, setErrorNotice] = useState<string | null>(null);
 
-  // Sync with customer API settings (CUS-101) when activated by Admin
-  const [customerRecord, setCustomerRecord] = useState<
-    CustomerRecord | undefined
-  >(() => getCustomerById("CUS-101"));
-  const [allowedIps, setAllowedIps] = useState<string>(
-    () => getCustomerById("CUS-101")?.apiSettings?.allowedIps || ""
-  );
-  const [webhookUrl, setWebhookUrl] = useState<string>(
-    () => getCustomerById("CUS-101")?.apiSettings?.webhookUrl || ""
-  );
-  const [allowAllIps, setAllowAllIps] = useState<boolean>(() =>
-    Boolean(getCustomerById("CUS-101")?.apiSettings?.allowAllIps ?? true)
-  );
-  const [copiedApiToken, setCopiedApiToken] = useState(false);
+  const applyCustomerState = (next: CustomerProfile) => {
+    setCustomer(next);
+    setFirstName(next.firstName || "");
+    setLastName(next.lastName || "");
+    setEmail(next.email || "");
+    setUsername(next.username || "");
+    setPhoneNumber(next.phone || "");
+    setAvatarUrl(resolveCustomerAssetUrl(next.avatarUrl));
+  };
 
   useEffect(() => {
-    const syncCustomer = () => {
-      hydrateCustomersFromStorage();
-      const found = getCustomerById("CUS-101");
-      setCustomerRecord(found ? { ...found } : undefined);
-      if (found?.apiSettings) {
-        setAllowedIps(found.apiSettings.allowedIps || "");
-        setWebhookUrl(found.apiSettings.webhookUrl || "");
-        setAllowAllIps(Boolean(found.apiSettings.allowAllIps));
+    let active = true;
+    const init = async () => {
+      try {
+        const me = await getCustomerMeApi();
+        if (!active) return;
+        if (!me) {
+          router.replace("/login");
+          return;
+        }
+        applyCustomerState(me.customer);
+        setAuthChecking(false);
+      } catch {
+        if (active) router.replace("/login");
       }
     };
-    syncCustomer();
-    window.addEventListener("rokn-customers-updated", syncCustomer);
-    window.addEventListener("storage", syncCustomer);
+    void init();
     return () => {
-      window.removeEventListener("rokn-customers-updated", syncCustomer);
-      window.removeEventListener("storage", syncCustomer);
+      active = false;
     };
-  }, []);
+  }, [router]);
 
-  const handleAvatarChange = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      setAvatarFileName(file.name);
-      setSavedNotice(`تم اختيار الصورة الشخصية الجديدة (${file.name})`);
+    e.target.value = "";
+    if (!file) return;
+
+    setErrorNotice(null);
+    setSavedNotice(null);
+
+    if (!file.type.startsWith("image/")) {
+      setErrorNotice("يرجى اختيار ملف صورة صالح (JPG, PNG, WEBP, GIF).");
+      return;
+    }
+
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorNotice("حجم الصورة يجب أن لا يتجاوز 5 ميجابايت.");
+      return;
+    }
+
+    setAvatarUploading(true);
+    try {
+      const res = await uploadCustomerAvatarApi(file);
+      applyCustomerState(res.customer);
+      setSavedNotice("تم رفع وتحديث الصورة الشخصية بنجاح ✨");
+    } catch (err) {
+      setErrorNotice(
+        err instanceof Error ? err.message : "تعذر رفع الصورة الشخصية."
+      );
+    } finally {
+      setAvatarUploading(false);
     }
   };
 
-  const handleSaveProfile = (e: FormEvent) => {
-    e.preventDefault();
-    // TODO(BACKEND): Call `profileService.updateUserProfile({ firstName, lastName, email, username, phoneNumber })`
-    setSavedNotice("تم حفظ تغييرات الملف الشخصي بنجاح ✨");
-    setTimeout(() => setSavedNotice(null), 3500);
+  const handleRemoveAvatar = async () => {
+    setErrorNotice(null);
+    setSavedNotice(null);
+    setAvatarUploading(true);
+    try {
+      const res = await removeCustomerAvatarApi();
+      applyCustomerState(res.customer);
+      setSavedNotice("تمت إزالة الصورة الشخصية.");
+    } catch (err) {
+      setErrorNotice(
+        err instanceof Error ? err.message : "تعذر إزالة الصورة الشخصية."
+      );
+    } finally {
+      setAvatarUploading(false);
+    }
   };
 
+  const handleSaveProfile = async (e: FormEvent) => {
+    e.preventDefault();
+    setErrorNotice(null);
+    setSavedNotice(null);
+    setSaving(true);
+    try {
+      const res = await updateCustomerProfileApi({
+        firstName,
+        lastName,
+        email,
+        username,
+        phone: phoneNumber,
+      });
+      applyCustomerState(res.customer);
+      setSavedNotice("تم حفظ تغييرات الملف الشخصي بنجاح ✨");
+    } catch (err) {
+      setErrorNotice(
+        err instanceof Error ? err.message : "تعذر حفظ تغييرات الملف الشخصي."
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const sidebarUser = customer ? mapCustomerToUser(customer) : DEMO_USER;
+
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-surface flex items-center justify-center text-on-surface-variant text-sm font-bold">
+        جاري تحميل بيانات الملف الشخصي...
+      </div>
+    );
+  }
+
   return (
-    <UserPageLayout maxWidthClass="max-w-[960px]">
+    <UserPageLayout maxWidthClass="max-w-[960px]" user={sidebarUser}>
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -92,7 +201,7 @@ export default function ProfilePage() {
           <span className="material-symbols-outlined text-[18px]">
             verified_user
           </span>
-          <span>حالة الهوية: {DEMO_USER.identityVerificationLabel}</span>
+          <span>حالة الهوية: {sidebarUser.identityVerificationLabel}</span>
         </Link>
       </div>
 
@@ -108,6 +217,16 @@ export default function ProfilePage() {
         </div>
       )}
 
+      {errorNotice && (
+        <div
+          role="alert"
+          className="p-4 rounded-2xl bg-error/15 border border-error/40 text-error text-xs md:text-sm font-bold flex items-center gap-2.5 shadow-lg"
+        >
+          <span className="material-symbols-outlined text-[20px]">error</span>
+          <span>{errorNotice}</span>
+        </div>
+      )}
+
       {/* Main Profile Edit Card */}
       <form
         onSubmit={handleSaveProfile}
@@ -117,10 +236,25 @@ export default function ProfilePage() {
         <div className="flex flex-col items-center text-center space-y-3 pb-6 border-b border-secondary-container/30">
           <div className="relative">
             <div className="w-28 h-28 rounded-full bg-surface-container-lowest p-1 border-2 border-primary-container shadow-[0_0_25px_rgba(255,196,0,0.25)] flex items-center justify-center">
-              <div className="w-full h-full rounded-full bg-surface-container-high flex items-center justify-center text-primary-container">
-                <span className="material-symbols-outlined text-[56px]">
-                  person
-                </span>
+              <div className="w-full h-full rounded-full bg-surface-container-high flex items-center justify-center text-primary-container overflow-hidden relative">
+                {avatarUrl ? (
+                  <img
+                    src={avatarUrl}
+                    alt={`${firstName} ${lastName}`.trim() || username}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span className="material-symbols-outlined text-[56px]">
+                    person
+                  </span>
+                )}
+                {avatarUploading && (
+                  <div className="absolute inset-0 bg-surface-container-lowest/75 flex items-center justify-center">
+                    <span className="material-symbols-outlined text-[28px] animate-spin text-primary-container">
+                      progress_activity
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -136,7 +270,8 @@ export default function ProfilePage() {
               <input
                 id="avatarUploadInput"
                 type="file"
-                accept="image/*"
+                accept="image/jpeg,image/png,image/webp,image/gif"
+                disabled={avatarUploading}
                 onChange={handleAvatarChange}
                 className="hidden"
               />
@@ -148,12 +283,20 @@ export default function ProfilePage() {
               {firstName} {lastName}
             </h2>
             <p className="text-xs text-on-surface-variant" dir="ltr">
-              @{username} • {DEMO_USER.walletBalance}
+              @{username} • {sidebarUser.walletBalance}
             </p>
-            {avatarFileName && (
-              <span className="inline-block mt-1 text-[11px] text-tertiary">
-                الصورة المحددة: {avatarFileName}
-              </span>
+            {avatarUrl && (
+              <button
+                type="button"
+                disabled={avatarUploading}
+                onClick={handleRemoveAvatar}
+                className="mt-2 inline-flex items-center gap-1 text-[11px] font-bold text-error hover:underline cursor-pointer disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-[14px]">
+                  delete
+                </span>
+                <span>إزالة الصورة الشخصية</span>
+              </button>
             )}
           </div>
         </div>
@@ -291,145 +434,14 @@ export default function ProfilePage() {
 
           <button
             type="submit"
-            className="w-full sm:w-auto px-8 py-3.5 rounded-xl bg-gradient-to-r from-primary-container to-primary hover:brightness-110 text-surface-container-lowest font-headline-md text-sm font-extrabold flex items-center justify-center gap-2 shadow-[0_0_25px_rgba(255,196,0,0.3)] active:scale-95 transition-all cursor-pointer"
+            disabled={saving}
+            className="w-full sm:w-auto px-8 py-3.5 rounded-xl bg-gradient-to-r from-primary-container to-primary hover:brightness-110 text-surface-container-lowest font-headline-md text-sm font-extrabold flex items-center justify-center gap-2 shadow-[0_0_25px_rgba(255,196,0,0.3)] active:scale-95 transition-all cursor-pointer disabled:opacity-60"
           >
             <span className="material-symbols-outlined text-[20px]">save</span>
-            <span>حفظ التغييرات</span>
+            <span>{saving ? "جاري الحفظ..." : "حفظ التغييرات"}</span>
           </button>
         </div>
       </form>
-
-      {/* Customer API Section — Shown automatically when API is activated for this customer */}
-      {customerRecord?.apiSettings?.apiEnabled &&
-        customerRecord?.apiSettings?.apiToken && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              updateCustomerApiSettings(customerRecord.id, {
-                allowedIps: allowedIps.trim(),
-                webhookUrl: webhookUrl.trim(),
-                allowAllIps,
-              });
-              setSavedNotice("تم حفظ إعدادات الـ API وعناوين الـ IP و Webhook بنجاح");
-              setTimeout(() => setSavedNotice(null), 3500);
-            }}
-            className="rounded-3xl bg-[#070617] border border-white/[0.08] p-6 sm:p-9 shadow-[0_25px_70px_rgba(0,0,0,0.65)] space-y-6"
-          >
-            <div className="space-y-4 text-right">
-              <h2 className="font-headline-lg text-2xl sm:text-3xl font-black text-white tracking-wide">
-                API
-              </h2>
-
-              <h3 className="font-headline-md text-lg sm:text-xl font-bold text-white">
-                معلومات حسابك
-              </h3>
-
-              <div className="space-y-2 pt-1">
-                <p className="font-mono text-xs sm:text-sm font-black tracking-wider text-[#b4b2c5] uppercase">
-                  API TOKEN
-                </p>
-
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(
-                        customerRecord.apiSettings.apiToken
-                      );
-                      setCopiedApiToken(true);
-                      setSavedNotice("تم نسخ API TOKEN الخاص بحسابك بنجاح");
-                      setTimeout(() => {
-                        setCopiedApiToken(false);
-                        setSavedNotice(null);
-                      }, 3000);
-                    }}
-                    className="inline-flex items-center gap-2.5 rounded-full border border-[#00d66c] bg-[#00d66c]/[0.08] hover:bg-[#00d66c]/[0.16] px-4 sm:px-5 py-1.5 text-[#00d66c] font-mono text-xs sm:text-sm font-semibold transition-all cursor-pointer max-w-full overflow-x-auto"
-                    dir="ltr"
-                  >
-                    <span className="material-symbols-outlined text-[18px] shrink-0">
-                      {copiedApiToken ? "check" : "content_copy"}
-                    </span>
-                    <span className="truncate">
-                      {customerRecord.apiSettings.apiToken}
-                    </span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <hr className="border-white/10" />
-
-            <div className="space-y-3 text-right">
-              <div>
-                <label
-                  htmlFor="profileAllowedIps"
-                  className="block font-headline-sm text-sm sm:text-base font-bold text-[#d5d4e2]"
-                >
-                  الايبي المسموح لها بالوصول لحسابك :
-                </label>
-                <span className="block text-xs text-[#9e9cb0] mt-0.5">
-                  *كل IP بسطر
-                </span>
-              </div>
-
-              <textarea
-                id="profileAllowedIps"
-                rows={5}
-                value={allowedIps}
-                onChange={(e) => setAllowedIps(e.target.value)}
-                placeholder="IPS"
-                className="w-full min-h-[175px] rounded-3xl bg-[#16152b] border border-white/[0.05] p-5 text-sm text-white font-mono placeholder:text-[#d5d4e2]/80 placeholder:text-right focus:outline-none focus:border-[#00d66c]/50 transition-colors"
-              />
-            </div>
-
-            <div>
-              <textarea
-                id="profileWebhookUrl"
-                rows={3}
-                value={webhookUrl}
-                onChange={(e) => setWebhookUrl(e.target.value)}
-                placeholder="webhook url"
-                className="w-full min-h-[105px] rounded-3xl bg-[#16152b] border border-white/[0.05] p-5 text-sm text-white font-mono placeholder:text-[#d5d4e2]/80 placeholder:text-right focus:outline-none focus:border-[#00d66c]/50 transition-colors"
-              />
-            </div>
-
-            <div className="flex items-center justify-start gap-2.5 pt-1">
-              <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={allowAllIps}
-                  onChange={(e) => setAllowAllIps(e.target.checked)}
-                  className="w-5 h-5 rounded-md accent-[#38bdf8] cursor-pointer"
-                />
-                <span className="font-headline-sm text-sm sm:text-base font-semibold text-[#c4c2d6]">
-                  السماح لكل الايبيات
-                </span>
-              </label>
-            </div>
-
-            <div className="rounded-2xl bg-[#f05252] text-white p-4 sm:p-5 flex items-center justify-between gap-4 shadow-lg">
-              <div className="flex items-start gap-3">
-                <span className="w-6 h-6 rounded-full bg-white text-[#f05252] flex items-center justify-center shrink-0 mt-0.5 font-black text-sm">
-                  ✕
-                </span>
-                <p className="text-xs sm:text-sm leading-relaxed font-semibold">
-                  <strong className="font-black">السماح بكل الايبيات : </strong>
-                  خاصية يمكن استخدمها للاختبار وعند الانتهاء من البرمجة من طرف
-                  مبرمجكم يفضل ايقافها لامان حسابكم
-                </p>
-              </div>
-            </div>
-
-            <div className="flex justify-end pt-1">
-              <button
-                type="submit"
-                className="rounded-full bg-[#00d66c] hover:brightness-110 text-white font-headline-sm text-sm font-black px-8 py-2.5 shadow-[0_6px_22px_rgba(0,214,108,0.35)] transition-all cursor-pointer"
-              >
-                حفظ
-              </button>
-            </div>
-          </form>
-        )}
     </UserPageLayout>
   );
 }

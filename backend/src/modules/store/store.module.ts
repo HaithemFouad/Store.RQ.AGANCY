@@ -16,6 +16,7 @@ import {
   StoreSection,
   StoreSectionSchema,
 } from './schemas/store-section.schema';
+import { PublicStoreController } from './public-store.controller';
 import { StoreProductsController } from './store-products.controller';
 import { StoreSectionsController } from './store-sections.controller';
 import { StoreService } from './store.service';
@@ -32,7 +33,11 @@ import { StoreService } from './store.service';
     AuthModule,
     AuditLogsModule,
   ],
-  controllers: [StoreSectionsController, StoreProductsController],
+  controllers: [
+    PublicStoreController,
+    StoreSectionsController,
+    StoreProductsController,
+  ],
   providers: [StoreService],
   exports: [StoreService],
 })

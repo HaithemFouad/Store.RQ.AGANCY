@@ -45,4 +45,20 @@ export default () => ({
       10,
     ),
   },
+  smtp: {
+    host: process.env.SMTP_HOST || 'smtp.gmail.com',
+    port: parseInt(process.env.SMTP_PORT || '465', 10),
+    secure: process.env.SMTP_SECURE !== 'false',
+    user: process.env.SMTP_USER || '',
+    pass: process.env.SMTP_PASS || '',
+    fromName: process.env.SMTP_FROM_NAME || 'ركن روقان | RQAgency',
+    fromEmail: process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER || '',
+  },
+  otp: {
+    expiryMinutes: parseInt(process.env.EMAIL_OTP_EXPIRY_MINUTES || '10', 10),
+    resendCooldownSeconds: parseInt(
+      process.env.EMAIL_OTP_RESEND_COOLDOWN_SECONDS || '60',
+      10,
+    ),
+  },
 });

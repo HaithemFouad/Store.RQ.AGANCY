@@ -142,3 +142,13 @@ StoreProductSchema.index(
     partialFilterExpression: { externalProductId: { $gt: '' } },
   },
 );
+StoreProductSchema.index({ isActive: 1, isArchived: 1, _id: -1 });
+StoreProductSchema.index({ isActive: 1, isArchived: 1, sectionId: 1, _id: -1 });
+StoreProductSchema.index({
+  isActive: 1,
+  isArchived: 1,
+  availability: 1,
+  createdAt: -1,
+});
+StoreProductSchema.index({ name: 1 });
+StoreProductSchema.index({ nameEn: 1 });

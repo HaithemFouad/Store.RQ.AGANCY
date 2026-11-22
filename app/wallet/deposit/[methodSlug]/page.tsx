@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { UserPageLayout } from "@/components/layout/UserPageLayout";
 import { DynamicDepositForm } from "@/components/wallet/DynamicDepositForm";
@@ -9,36 +9,81 @@ import { PaymentInstructions } from "@/components/wallet/PaymentInstructions";
 import { PaymentMethodHeader } from "@/components/wallet/PaymentMethodHeader";
 import { TransferDetails } from "@/components/wallet/TransferDetails";
 import { USER_ROUTES } from "@/data/user-data";
-import { getCustomerPaymentMethodBySlug } from "@/lib/mock/payment-deposit";
+import {
+  getCustomerMeApi,
+  type CustomerProfile,
+} from "@/lib/api/customer-auth";
+import { fetchCustomerPaymentMethodsApi } from "@/lib/api/customer-payment-methods";
 import type { CustomerPaymentMethod } from "@/lib/types/payment-deposit";
+import type { DemoUser } from "@/types/store";
+
+function mapCustomerToUser(customer: CustomerProfile): DemoUser {
+  const formatted = Number(customer.walletBalance || 0).toLocaleString(
+    "en-US",
+    { minimumFractionDigits: 2, maximumFractionDigits: 2 }
+  );
+  const unit = customer.currency === "EGP" ? "ج.م" : customer.currency || "USD";
+  return {
+    id: customer.id,
+    customerCode: customer.customerCode,
+    name: customer.displayName,
+    firstName: customer.firstName,
+    lastName: customer.lastName,
+    email: customer.email,
+    username: customer.username || customer.customerCode,
+    walletBalance: `${formatted} ${unit}`,
+    accountStatusLabel: "نشط",
+    accountStatus: "Active",
+    identityVerification: customer.kycVerified ? "Verified" : "Not verified",
+    identityVerificationLabel: customer.kycVerified ? "موثّق" : "غير موثّق",
+    apiEnabled: customer.apiEnabled,
+  };
+}
 
 export default function DynamicPaymentMethodDepositPage() {
+  const router = useRouter();
   const params = useParams<{ methodSlug?: string }>();
   const rawSlug =
     typeof params?.methodSlug === "string" ? params.methodSlug : "";
 
   const [isHydrating, setIsHydrating] = useState(true);
+  const [sidebarUser, setSidebarUser] = useState<DemoUser | undefined>(
+    undefined
+  );
   const [method, setMethod] = useState<CustomerPaymentMethod | undefined>(
     undefined
   );
 
   useEffect(() => {
-    const load = () => {
-      setMethod(getCustomerPaymentMethodBySlug(rawSlug));
-      setIsHydrating(false);
+    let active = true;
+    const load = async () => {
+      setIsHydrating(true);
+      try {
+        const me = await getCustomerMeApi();
+        if (!active) return;
+        if (!me) {
+          router.replace("/login");
+          return;
+        }
+        setSidebarUser(mapCustomerToUser(me.customer));
+        const all = await fetchCustomerPaymentMethodsApi();
+        if (!active) return;
+        setMethod(all.find((m) => m.slug === rawSlug));
+      } catch {
+        if (active) setMethod(undefined);
+      } finally {
+        if (active) setIsHydrating(false);
+      }
     };
-    load();
-    window.addEventListener("storage", load);
-    window.addEventListener("rokn-payment-methods-updated", load);
+    void load();
     return () => {
-      window.removeEventListener("storage", load);
-      window.removeEventListener("rokn-payment-methods-updated", load);
+      active = false;
     };
-  }, [rawSlug]);
+  }, [rawSlug, router]);
 
   if (isHydrating) {
     return (
-      <UserPageLayout maxWidthClass="max-w-[960px]">
+      <UserPageLayout maxWidthClass="max-w-[960px]" user={sidebarUser}>
         <div className="space-y-5 animate-pulse">
           <div className="h-36 rounded-3xl bg-surface-container-low border border-secondary-container/30" />
           <div className="h-24 rounded-2xl bg-surface-container-low border border-secondary-container/30" />
@@ -51,7 +96,7 @@ export default function DynamicPaymentMethodDepositPage() {
 
   if (!method) {
     return (
-      <UserPageLayout maxWidthClass="max-w-[960px]">
+      <UserPageLayout maxWidthClass="max-w-[960px]" user={sidebarUser}>
         <div className="rounded-3xl bg-surface-container-lowest/95 border border-secondary-container/40 p-8 md:p-12 text-center space-y-4 shadow-2xl">
           <div className="w-16 h-16 rounded-2xl bg-error-container/30 text-error flex items-center justify-center mx-auto">
             <span className="material-symbols-outlined text-[36px]">
@@ -86,7 +131,7 @@ export default function DynamicPaymentMethodDepositPage() {
   }
 
   return (
-    <UserPageLayout maxWidthClass="max-w-[960px]">
+    <UserPageLayout maxWidthClass="max-w-[960px]" user={sidebarUser}>
       <div className="space-y-5">
         {/* A. Page Header with Back Navigation */}
         <PaymentMethodHeader method={method} />

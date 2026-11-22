@@ -1,52 +1,85 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { BenefitsSection } from "@/components/home/BenefitsSection";
 import { CategoriesSection } from "@/components/home/CategoriesSection";
 import { HeroSection } from "@/components/home/HeroSection";
 import { SearchAndTrustBar } from "@/components/home/SearchAndTrustBar";
-import { AnnouncementBar } from "@/components/layout/AnnouncementBar";
 import { AppFooter, InPageFooterNote } from "@/components/layout/AppFooter";
 import { AppHeader } from "@/components/layout/AppHeader";
 import { AppSidebar } from "@/components/layout/AppSidebar";
 import { WhatsAppFloatingButton } from "@/components/layout/WhatsAppFloatingButton";
-import { STORE_CATEGORIES } from "@/data/home-data";
-import { isStoreSectionAvailable } from "@/lib/mock/admin-store";
+import {
+  fetchPublicStoreSectionsApi,
+  type PublicStoreSection,
+} from "@/lib/api/storefront";
 import type { StoreCategory } from "@/types/store";
+
+function mapSectionToCategory(sec: PublicStoreSection): StoreCategory {
+  return {
+    id: sec.id,
+    slug: sec.id,
+    title: sec.name,
+    description:
+      sec.description ||
+      (sec.activeProductsCount > 0
+        ? `${sec.activeProductsCount} منتج متاح`
+        : "قسم معتمد في ركن روقان ستور"),
+    imageUrl: "",
+    badgeText:
+      sec.badgeText ||
+      (sec.activeProductsCount > 0
+        ? `${sec.activeProductsCount} منتج`
+        : "متاح"),
+    badgeIcon: sec.icon || "category",
+    badgeTone: "gold",
+    searchKeywords: [sec.name, sec.description].filter(Boolean),
+    isAvailable: sec.isActive && !sec.isArchived,
+  };
+}
 
 export function GuestHomepageShell() {
   const router = useRouter();
   const [searchQuery, setSearchQuery] = useState("");
-  const [catalogTick, setCatalogTick] = useState(0);
+  const [sections, setSections] = useState<StoreCategory[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isDesktopSidebarOpen, setIsDesktopSidebarOpen] = useState(true);
   const [selectedCategoryTitle, setSelectedCategoryTitle] = useState<
     string | null
   >(null);
 
-  useEffect(() => {
-    const syncCatalog = () => setCatalogTick((v) => v + 1);
-    syncCatalog();
-    window.addEventListener("rokn-store-catalog-updated", syncCatalog);
-    window.addEventListener("storage", syncCatalog);
-    return () => {
-      window.removeEventListener("rokn-store-catalog-updated", syncCatalog);
-      window.removeEventListener("storage", syncCatalog);
-    };
+  const loadSections = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const apiSections = await fetchPublicStoreSectionsApi();
+      setSections(apiSections.map(mapSectionToCategory));
+    } catch (err) {
+      setSections([]);
+      setLoadError(
+        err instanceof Error
+          ? err.message
+          : "تعذر تحميل الأقسام حالياً، يرجى المحاولة لاحقاً."
+      );
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadSections();
+  }, [loadSections]);
 
   const filteredCategories = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    const enriched = STORE_CATEGORIES.map((cat) => ({
-      ...cat,
-      isAvailable: catalogTick > 0 ? isStoreSectionAvailable(cat.id) : true,
-    }));
     if (!query) {
-      return enriched;
+      return sections;
     }
 
-    return enriched.filter((cat) => {
+    return sections.filter((cat) => {
       const matchesTitle = cat.title.toLowerCase().includes(query);
       const matchesDesc = cat.description.toLowerCase().includes(query);
       const matchesKeywords = cat.searchKeywords.some((kw) =>
@@ -54,7 +87,7 @@ export function GuestHomepageShell() {
       );
       return matchesTitle || matchesDesc || matchesKeywords;
     });
-  }, [searchQuery, catalogTick]);
+  }, [searchQuery, sections]);
 
   const handleSelectCategory = (category: StoreCategory) => {
     if (category.isAvailable === false) {
@@ -105,9 +138,6 @@ export function GuestHomepageShell() {
 
         <main className="w-full pt-16 bg-surface flex-1">
           <div className="flex flex-col w-full">
-            {/* Top Announcement Banner */}
-            <AnnouncementBar />
-
             {/* Main Container */}
             <div className="w-full max-w-[1280px] mx-auto px-space-md md:px-margin-desktop py-space-lg flex flex-col gap-space-xl">
               {/* Quick Search & Trust Ribbon */}
@@ -119,15 +149,18 @@ export function GuestHomepageShell() {
               {/* 1. Promotional Hero Banner */}
               <HeroSection />
 
-              {/* 2. Store Categories Grid (4 Columns x 2 Rows) */}
+              {/* 2. Store Categories Grid */}
               <CategoriesSection
                 categories={filteredCategories}
-                totalCount={STORE_CATEGORIES.length}
+                totalCount={sections.length}
+                loading={loading}
+                loadError={loadError}
                 searchQuery={searchQuery}
                 selectedCategoryTitle={selectedCategoryTitle}
                 onSelectCategory={handleSelectCategory}
                 onClearSearch={() => setSearchQuery("")}
                 onDismissNotice={() => setSelectedCategoryTitle(null)}
+                onRetry={() => void loadSections()}
               />
 
               {/* 3. Why Choose Rokn Rawaqan Feature Bar */}

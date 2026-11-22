@@ -1,11 +1,9 @@
-import {
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable, ConflictException, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { createHash, randomBytes } from 'crypto';
 import { Model, Types } from 'mongoose';
+import { encryptApiToken } from '../../common/utils/token-crypto.util';
 import type { AuthenticatedAdminContext } from '../../common/decorators/current-admin.decorator';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -73,6 +71,7 @@ export class CustomersService {
     private readonly segmentModel: Model<CustomerSegmentDocument>,
     private readonly financeService: CustomersFinanceService,
     private readonly auditLogsService: AuditLogsService,
+    private readonly configService: ConfigService,
   ) {}
 
   async resolveCustomer(idOrCode: string): Promise<CustomerDocument> {
@@ -469,7 +468,7 @@ export class CustomersService {
   ) {
     const customer = await this.resolveCustomer(idOrCode);
     customer.role = dto.role;
-    customer.tier = dto.tier;
+    customer.tier = dto.tier ?? '';
     await customer.save();
 
     await this.auditLogsService.record({
@@ -652,14 +651,19 @@ export class CustomersService {
     const rawToken = randomBytes(20).toString('hex');
     const tokenHash = createHash('sha256').update(rawToken).digest('hex');
     const maskedApiToken = `••••${rawToken.slice(-4)}`;
+    const encKey =
+      this.configService.get<string>('security.providerEncryptionKey') || '';
+    const apiTokenEncrypted = encryptApiToken(rawToken, encKey);
 
     customer.apiSettings = {
       ...customer.apiSettings,
       apiEnabled: true,
       maskedApiToken,
       apiTokenHash: tokenHash,
+      apiTokenEncrypted,
       lastUpdatedAt: new Date().toISOString(),
     };
+    customer.markModified('apiSettings');
     await customer.save();
 
     await this.auditLogsService.record({

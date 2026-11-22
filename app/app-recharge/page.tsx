@@ -4,7 +4,21 @@ import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { UserPageLayout } from "@/components/layout/UserPageLayout";
+import {
+  AppRechargeGridSkeleton,
+  LoadMoreTrigger,
+} from "@/components/store/StorefrontProductSkeletons";
 import { USER_ROUTES } from "@/data/user-data";
+import {
+  resolveStoreAssetUrl,
+  type PublicStoreProduct,
+} from "@/lib/api/storefront";
+import {
+  useDebouncedProductSearch,
+  useInfiniteStoreProducts,
+  useIntersectionLoadMore,
+  useStorefrontSections,
+} from "@/lib/hooks/useStorefrontCatalog";
 import { isStoreProductAvailable } from "@/lib/mock/admin-store";
 
 type AppCategoryFilter = "all" | "audio" | "streaming" | "featured";
@@ -471,11 +485,91 @@ interface ActivePurchaseModalState {
   server?: AppServerOption;
 }
 
+function mapApiProductToRechargeApp(
+  product: PublicStoreProduct
+): RechargeAppItem {
+  const hasServers = Array.isArray(product.servers) && product.servers.length > 0;
+  const resolvedImage =
+    resolveStoreAssetUrl(product.banner) || resolveStoreAssetUrl(product.logo);
+  const priceEgp =
+    product.singlePrice?.sellPrice ??
+    product.packages?.[0]?.sellPrice ??
+    product.sellPrice ??
+    0;
+
+  return {
+    id: product.id,
+    nameAr: product.name,
+    nameEn: product.nameEn || "",
+    categories: ["featured"],
+    hasMultiServers: hasServers,
+    topBadgeText: product.fulfillment === "auto" ? "تسليم فوري" : undefined,
+    topBadgeTone: product.fulfillment === "auto" ? "mint" : "gold",
+    imageUrl: resolvedImage,
+    imageAlt: product.name,
+    rightMetaText:
+      product.fulfillment === "auto" ? "⚡ تسليم فوري" : "🛡️ تنفيذ آمن",
+    leftMetaText: "آمن 100%",
+    ctaLabel: hasServers ? "اختر السيرفر" : "شحن الباقات",
+    directConfig: hasServers
+      ? undefined
+      : {
+          unitNameAr: "وحدة",
+          baseQuantity: 1,
+          basePriceUsd: Number((priceEgp / USD_TO_EGP_RATE).toFixed(4)),
+          executionMode: product.fulfillment === "auto" ? "auto" : "manual",
+        },
+    servers: hasServers
+      ? product.servers!.map((srv, idx) => ({
+          id: srv.id,
+          code: `P-${idx + 1}`,
+          badgeCode: `P${idx + 1}-${srv.deliveryType === "auto" ? "Auto" : "Manual"}`,
+          titleAr: `${product.name} - ${srv.name}`,
+          regionLabel: "متاح الآن",
+          baseQuantity: 1,
+          basePriceUsd: Number(
+            (
+              (srv.packages?.[0]?.sellPrice ?? priceEgp) / USD_TO_EGP_RATE
+            ).toFixed(4)
+          ),
+          executionMode: srv.deliveryType === "auto" ? "auto" : "manual",
+        }))
+      : undefined,
+  };
+}
+
 export default function AppRechargePage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [activeCategory, setActiveCategory] =
     useState<AppCategoryFilter>("all");
   const [catalogTick, setCatalogTick] = useState(0);
+
+  const { data: sections } = useStorefrontSections();
+  const matchedSectionId = useMemo(() => {
+    const found = sections?.find(
+      (s) => s.name.includes("تطبيق") || s.name.toLowerCase().includes("app")
+    );
+    return found?.id;
+  }, [sections]);
+
+  const productsQuery = useInfiniteStoreProducts(matchedSectionId);
+  const searchState = useDebouncedProductSearch(searchQuery, matchedSectionId);
+  const sentinelRef = useIntersectionLoadMore({
+    hasNextPage: Boolean(productsQuery.hasNextPage) && !searchState.isSearchActive,
+    isFetchingNextPage: productsQuery.isFetchingNextPage,
+    fetchNextPage: productsQuery.fetchNextPage,
+  });
+
+  const apiApps = useMemo(() => {
+    const rawItems = searchState.isSearchActive
+      ? (searchState.data ?? [])
+      : (productsQuery.data?.pages.flatMap((p) => p.items) ?? []);
+    return rawItems.map(mapApiProductToRechargeApp);
+  }, [searchState.isSearchActive, searchState.data, productsQuery.data]);
+
+  const isCatalogLoading = searchState.isSearchActive
+    ? searchState.isLoading
+    : productsQuery.isLoading;
 
   useEffect(() => {
     const sync = () => setCatalogTick((v) => v + 1);
@@ -511,16 +605,17 @@ export default function AppRechargePage() {
 
   const filteredApps = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    return RECHARGE_APPS.filter((app) => {
+    return apiApps.filter((app) => {
       const matchesCat =
         activeCategory === "all" || app.categories.includes(activeCategory);
       const matchesQuery =
+        searchState.isSearchActive ||
         !query ||
         app.nameAr.toLowerCase().includes(query) ||
         app.nameEn.toLowerCase().includes(query);
       return matchesCat && matchesQuery;
     });
-  }, [searchQuery, activeCategory]);
+  }, [apiApps, searchQuery, activeCategory, searchState.isSearchActive]);
 
   const filteredServers = useMemo(() => {
     if (!multiServerApp?.servers) return [];
@@ -994,7 +1089,7 @@ export default function AppRechargePage() {
               <div className="flex items-center gap-space-xs">
                 {(
                   [
-                    { id: "all", label: `الكل (${RECHARGE_APPS.length})` },
+                    { id: "all", label: `الكل (${apiApps.length})` },
                     { id: "audio", label: "دردشة صوتية (Live Audio)" },
                     { id: "streaming", label: "بث مباشر وفيديو" },
                     { id: "featured", label: "التطبيقات الأكثر طلباً ⭐" },
@@ -1024,8 +1119,11 @@ export default function AppRechargePage() {
           </div>
 
           {/* Apps Grid Matrix (4 Columns Desktop / 2 Mobile) */}
+          {isCatalogLoading ? (
+            <AppRechargeGridSkeleton count={8} />
+          ) : (
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-space-md lg:gap-gutter-desktop">
-            {filteredApps.map((app) => {
+            {filteredApps.map((app, index) => {
               const isFlagship = app.hasMultiServers;
               const isAvailable =
                 catalogTick > 0
@@ -1101,13 +1199,22 @@ export default function AppRechargePage() {
                           : "bg-surface-container-high shadow-lg"
                       }`}
                     >
-                      <Image
-                        src={app.imageUrl}
-                        alt={app.imageAlt}
-                        width={112}
-                        height={112}
-                        className="w-full h-full object-cover rounded-[22px]"
-                      />
+                      {app.imageUrl ? (
+                        <Image
+                          src={app.imageUrl}
+                          alt={app.imageAlt}
+                          width={112}
+                          height={112}
+                          priority={index < 4}
+                          className="w-full h-full object-cover rounded-[22px]"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-primary-container">
+                          <span className="material-symbols-outlined text-[42px]">
+                            apps
+                          </span>
+                        </div>
+                      )}
                     </div>
                     <h3 className="font-headline-md text-headline-md text-on-surface group-hover:text-primary transition-colors">
                       {app.nameAr}
@@ -1162,6 +1269,16 @@ export default function AppRechargePage() {
               );
             })}
           </div>
+          )}
+
+          {!searchState.isSearchActive && (
+            <LoadMoreTrigger
+              sentinelRef={sentinelRef}
+              hasNextPage={Boolean(productsQuery.hasNextPage)}
+              isFetchingNextPage={productsQuery.isFetchingNextPage}
+              onLoadMore={() => void productsQuery.fetchNextPage()}
+            />
+          )}
         </>
       )}
 

@@ -5,7 +5,7 @@ const CUSTOMERS_STORAGE_KEY = "rokn_admin_customers_v2";
 
 export type CustomerStatus = "active" | "restricted" | "suspended" | "banned";
 export type CustomerRole = "CUSTOMER" | "WHOLESALE" | "VIP";
-export type CustomerTier = "BRONZE" | "SILVER" | "GOLD" | "VIP";
+export type CustomerTier = string;
 
 export type SegmentFeatureType =
   | "standard"

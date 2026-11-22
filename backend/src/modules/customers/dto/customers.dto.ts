@@ -79,10 +79,11 @@ export class CreateCustomerDto {
   @IsIn(['CUSTOMER', 'WHOLESALE', 'VIP'])
   role?: CustomerRole;
 
-  @ApiPropertyOptional({ enum: ['BRONZE', 'SILVER', 'GOLD', 'VIP'] })
+  @ApiPropertyOptional()
   @IsOptional()
-  @IsIn(['BRONZE', 'SILVER', 'GOLD', 'VIP'])
-  tier?: CustomerTier;
+  @IsString()
+  @MaxLength(80)
+  tier?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -166,9 +167,11 @@ export class UpdateCustomerRoleTierDto {
   @IsIn(['CUSTOMER', 'WHOLESALE', 'VIP'])
   role!: CustomerRole;
 
-  @ApiProperty({ enum: ['BRONZE', 'SILVER', 'GOLD', 'VIP'] })
-  @IsIn(['BRONZE', 'SILVER', 'GOLD', 'VIP'])
-  tier!: CustomerTier;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  tier?: string;
 }
 
 export class UpdateCustomerWholesaleDto {

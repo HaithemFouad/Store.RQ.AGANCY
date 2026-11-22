@@ -1,6 +1,6 @@
 export type CustomerStatus = "active" | "restricted" | "suspended" | "banned";
 export type CustomerRole = "CUSTOMER" | "WHOLESALE" | "VIP";
-export type CustomerTier = "BRONZE" | "SILVER" | "GOLD" | "VIP";
+export type CustomerTier = string;
 export type SegmentFeatureType =
   | "standard"
   | "api"

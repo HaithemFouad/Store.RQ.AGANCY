@@ -35,6 +35,9 @@ interface RequestContextMeta {
   userAgent?: string;
 }
 
+const PUBLIC_PRODUCT_SELECT =
+  '_id name nameEn description logo banner sectionId openingType pricingType fulfillment sellPrice currency order monthlySalesCount availability isAvailableForPurchase fields singlePrice packages servers createdAt';
+
 @Injectable()
 export class StoreService {
   constructor(
@@ -174,7 +177,192 @@ export class StoreService {
     };
   }
 
+  private serializePublicProduct(doc: Record<string, unknown>) {
+    const rawSinglePrice = doc.singlePrice as
+      | { sellPrice?: number }
+      | null
+      | undefined;
+    const rawPackages = Array.isArray(doc.packages)
+      ? (doc.packages as Array<Record<string, unknown>>)
+      : [];
+    const rawServers = Array.isArray(doc.servers)
+      ? (doc.servers as Array<Record<string, unknown>>)
+      : [];
+
+    const pickPublicPackage = (pkg: Record<string, unknown>) => ({
+      id: String(pkg.id || ''),
+      name: String(pkg.name || ''),
+      amount: String(pkg.amount || ''),
+      ...(pkg.bonus ? { bonus: String(pkg.bonus) } : {}),
+      sellPrice: Number(pkg.sellPrice ?? 0),
+      fulfillment: String(pkg.fulfillment || 'manual'),
+      isActive: Boolean(pkg.isActive ?? true),
+      order: Number(pkg.order ?? 0),
+    });
+
+    const pickPublicServer = (srv: Record<string, unknown>) => ({
+      id: String(srv.id || ''),
+      name: String(srv.name || ''),
+      deliveryType: String(srv.deliveryType || 'manual'),
+      packages: Array.isArray(srv.packages)
+        ? (srv.packages as Array<Record<string, unknown>>).map(pickPublicPackage)
+        : [],
+    });
+
+    return {
+      id: String(doc._id),
+      sectionId: String(doc.sectionId || 'general'),
+      name: String(doc.name || ''),
+      nameEn: doc.nameEn ? String(doc.nameEn) : undefined,
+      description: String(doc.description || ''),
+      logo: String(doc.logo || 'inventory_2'),
+      banner: doc.banner ? String(doc.banner) : undefined,
+      order: Number(doc.order ?? 0),
+      openingType: String(doc.openingType || 'packages_page'),
+      pricingType: String(doc.pricingType || 'single'),
+      fulfillment: String(doc.fulfillment || 'manual'),
+      sellPrice: Number(doc.sellPrice ?? 0),
+      currency: String(doc.currency || 'EGP'),
+      monthlySalesCount: Number(doc.monthlySalesCount ?? 0),
+      availability: String(doc.availability || 'available'),
+      isAvailableForPurchase: Boolean(doc.isAvailableForPurchase ?? true),
+      fields: Array.isArray(doc.fields) ? doc.fields : [],
+      singlePrice: rawSinglePrice
+        ? { sellPrice: Number(rawSinglePrice.sellPrice ?? 0) }
+        : undefined,
+      packages:
+        rawPackages.length > 0
+          ? rawPackages.map(pickPublicPackage)
+          : undefined,
+      servers:
+        rawServers.length > 0 ? rawServers.map(pickPublicServer) : undefined,
+      createdAt: doc.createdAt ?? undefined,
+    };
+  }
+
   // ==================== SECTIONS ====================
+
+  async listPublicSections() {
+    const [sections, activeProducts] = await Promise.all([
+      this.sectionModel
+        .find({ isActive: true, isArchived: false })
+        .sort({ order: 1, createdAt: 1 })
+        .lean()
+        .exec(),
+      this.productModel
+        .find({ isActive: true, isArchived: false })
+        .select('sectionId')
+        .lean()
+        .exec(),
+    ]);
+
+    const countMap = new Map<string, number>();
+    for (const p of activeProducts) {
+      countMap.set(p.sectionId, (countMap.get(p.sectionId) ?? 0) + 1);
+    }
+
+    return sections.map((sec) => {
+      const activeCount = countMap.get(sec._id.toString()) ?? 0;
+      return this.serializeSection(sec as unknown as StoreSectionDocument, {
+        total: activeCount,
+        active: activeCount,
+      });
+    });
+  }
+
+  async listPublicProducts(params: {
+    cursor?: string;
+    limit?: number;
+    sectionId?: string;
+  }) {
+    const limit = Math.min(Math.max(Number(params.limit) || 20, 1), 50);
+    const filter: Record<string, unknown> = {
+      isActive: true,
+      isArchived: false,
+    };
+
+    const sectionId = params.sectionId?.trim();
+    if (sectionId) {
+      if (sectionId !== 'general' && !Types.ObjectId.isValid(sectionId)) {
+        throw new BadRequestException('معرف القسم (sectionId) غير صالح.');
+      }
+      filter.sectionId = sectionId;
+    }
+
+    const cursor = params.cursor?.trim();
+    if (cursor) {
+      if (!Types.ObjectId.isValid(cursor)) {
+        throw new BadRequestException('مؤشر الصفحة (cursor) غير صالح.');
+      }
+      filter._id = { $lt: new Types.ObjectId(cursor) };
+    }
+
+    const docs = await this.productModel
+      .find(filter)
+      .sort({ _id: -1 })
+      .limit(limit + 1)
+      .select(PUBLIC_PRODUCT_SELECT)
+      .lean()
+      .exec();
+
+    const hasMore = docs.length > limit;
+    const sliced = hasMore ? docs.slice(0, limit) : docs;
+    const nextCursor =
+      hasMore && sliced.length > 0
+        ? String(sliced[sliced.length - 1]._id)
+        : null;
+
+    return {
+      items: sliced.map((doc) =>
+        this.serializePublicProduct(doc as unknown as Record<string, unknown>),
+      ),
+      nextCursor,
+      hasMore,
+    };
+  }
+
+  async searchPublicProducts(params: {
+    q: string;
+    sectionId?: string;
+    limit?: number;
+  }) {
+    const queryText = params.q?.trim() || '';
+    if (queryText.length < 2) {
+      throw new BadRequestException('يجب إدخال حرفين على الأقل للبحث.');
+    }
+
+    const limit = Math.min(Math.max(Number(params.limit) || 20, 1), 50);
+    const escaped = queryText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, 'i');
+
+    const filter: Record<string, unknown> = {
+      isActive: true,
+      isArchived: false,
+      $or: [{ name: regex }, { nameEn: regex }],
+    };
+
+    const sectionId = params.sectionId?.trim();
+    if (sectionId) {
+      if (sectionId !== 'general' && !Types.ObjectId.isValid(sectionId)) {
+        throw new BadRequestException('معرف القسم (sectionId) غير صالح.');
+      }
+      filter.sectionId = sectionId;
+    }
+
+    const docs = await this.productModel
+      .find(filter)
+      .sort({ monthlySalesCount: -1, _id: -1 })
+      .limit(limit)
+      .select(PUBLIC_PRODUCT_SELECT)
+      .lean()
+      .exec();
+
+    return {
+      items: docs.map((doc) =>
+        this.serializePublicProduct(doc as unknown as Record<string, unknown>),
+      ),
+    };
+  }
 
   async listSections() {
     const [sections, productCounts] = await Promise.all([

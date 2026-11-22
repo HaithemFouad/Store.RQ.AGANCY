@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ADMIN_NAV_ITEMS } from "@/lib/mock/admin-overview";
@@ -41,29 +42,32 @@ export function AdminSidebar({
       >
         <div className="flex flex-col flex-1 overflow-y-auto">
           {/* Brand Header */}
-          <div className="p-space-md xl:p-space-lg flex items-center justify-between gap-2">
+          <div
+            className={`flex gap-2 ${
+              isCollapsedDesktop
+                ? "flex-col items-center justify-center px-2 py-4"
+                : "p-space-md xl:p-space-lg items-center justify-between md:flex-col md:items-center md:px-2 md:py-4 xl:flex-row xl:justify-between xl:p-space-lg"
+            }`}
+          >
             <div className="flex items-center gap-space-sm min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center shadow-[0_0_20px_rgba(255,196,0,0.25)] shrink-0">
-                <span className="material-symbols-outlined text-primary-container text-[24px]">
-                  hotel_class
-                </span>
-              </div>
+              <Image
+                src="/images/logo.png"
+                alt="ركن روقان ستور"
+                width={40}
+                height={40}
+                className="w-10 h-10 object-contain shrink-0 drop-shadow-[0_0_16px_rgba(255,196,0,0.3)]"
+              />
               <div
                 className={`min-w-0 ${
                   isCollapsedDesktop ? "hidden" : "block md:hidden xl:block"
                 }`}
               >
                 <h1 className="font-headline-md text-title-md text-on-surface font-bold truncate">
-                  ركن روقان ستور
+                  RQ Agency
                 </h1>
-                <div className="flex items-center gap-space-xs mt-0.5">
-                  <span className="font-label-sm text-label-sm text-secondary truncate">
-                    لوحة الإدارة والمراقبة
-                  </span>
-                  <span className="font-label-sm text-[9px] px-1.5 py-0.5 rounded-full bg-surface-container-highest text-primary font-bold shrink-0">
-                    Admin Pro
-                  </span>
-                </div>
+                <span className="font-label-sm text-label-sm text-secondary truncate block mt-0.5">
+                  لوحة الإدارة والمراقبة
+                </span>
               </div>
             </div>
 

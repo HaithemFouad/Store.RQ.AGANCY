@@ -10,6 +10,7 @@ import {
 import { PaymentInstructions } from "@/components/wallet/PaymentInstructions";
 import { ReceiptUploader } from "@/components/wallet/ReceiptUploader";
 import { USER_ROUTES } from "@/data/user-data";
+import { submitCustomerDepositApi } from "@/lib/api/customer-payment-methods";
 import {
   getHistoricalReceiptRecords,
   submitCustomerDepositRequest,
@@ -242,8 +243,29 @@ export function DynamicDepositForm({ method }: DynamicDepositFormProps) {
         ""
     ).trim();
 
+    let serverDepositId = reqId;
+    try {
+      const apiRes = await submitCustomerDepositApi({
+        amount: calc.creditedStoreBalance,
+        paymentMethod: method.name,
+        transactionReference: refVal !== "—" ? refVal : "",
+        internalNotes:
+          typeof fieldValues.client_notes === "string"
+            ? fieldValues.client_notes
+            : "",
+      });
+      serverDepositId = apiRes.id;
+    } catch (err) {
+      setSubmitting(false);
+      setErrors({
+        amount:
+          err instanceof Error ? err.message : "تعذر إرسال طلب الإيداع للخادم.",
+      });
+      return;
+    }
+
     const createdDeposit = submitCustomerDepositRequest({
-      id: reqId,
+      id: serverDepositId,
       amount: calc.creditedStoreBalance,
       paymentAmount: calc.validAmount,
       paymentCurrency: method.financialSettings.paymentCurrency,

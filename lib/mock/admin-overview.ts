@@ -42,8 +42,6 @@ export const ADMIN_NAV_ITEMS: AdminNavItem[] = [
     icon: "shopping_bag",
     href: "/admin/orders",
     enabled: true,
-    badgeCount: 12,
-    badgeTone: "gold",
   },
   {
     id: "deposits",
@@ -51,8 +49,6 @@ export const ADMIN_NAV_ITEMS: AdminNavItem[] = [
     icon: "account_balance_wallet",
     href: "/admin/deposits",
     enabled: true,
-    badgeCount: 4,
-    badgeTone: "mint",
   },
   {
     id: "store",
@@ -88,8 +84,6 @@ export const ADMIN_NAV_ITEMS: AdminNavItem[] = [
     icon: "group",
     href: "/admin/customers",
     enabled: true,
-    badgeCount: 7,
-    badgeTone: "gold",
   },
   {
     id: "wallets",
@@ -104,8 +98,6 @@ export const ADMIN_NAV_ITEMS: AdminNavItem[] = [
     icon: "payments",
     href: "/admin/payment-methods",
     enabled: true,
-    badgeCount: 8,
-    badgeTone: "gold",
   },
   {
     id: "admin-users",
@@ -127,8 +119,6 @@ export const ADMIN_NAV_ITEMS: AdminNavItem[] = [
     icon: "verified_user",
     href: "/admin/verification",
     enabled: true,
-    badgeCount: 3,
-    badgeTone: "error",
   },
   {
     id: "levels",

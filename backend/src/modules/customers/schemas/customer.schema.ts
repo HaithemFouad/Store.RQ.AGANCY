@@ -5,7 +5,7 @@ export type CustomerDocument = HydratedDocument<Customer>;
 
 export type CustomerStatus = 'active' | 'restricted' | 'suspended' | 'banned';
 export type CustomerRole = 'CUSTOMER' | 'WHOLESALE' | 'VIP';
-export type CustomerTier = 'BRONZE' | 'SILVER' | 'GOLD' | 'VIP';
+export type CustomerTier = string;
 
 export interface CustomerNoteItem {
   id: string;
@@ -47,6 +47,36 @@ export class Customer {
   @Prop({ type: String, required: true, trim: true })
   displayName!: string;
 
+  @Prop({ type: String, default: '', trim: true })
+  firstName!: string;
+
+  @Prop({ type: String, default: '', trim: true })
+  lastName!: string;
+
+  @Prop({ type: String, default: '', trim: true })
+  avatarUrl!: string;
+
+  @Prop({
+    type: String,
+    lowercase: true,
+    trim: true,
+    sparse: true,
+    unique: true,
+  })
+  username?: string;
+
+  @Prop({ type: String, default: null, select: false })
+  passwordHash?: string | null;
+
+  @Prop({ type: Boolean, default: false })
+  emailVerified!: boolean;
+
+  @Prop({ type: String, default: '', trim: true })
+  countryName!: string;
+
+  @Prop({ type: String, default: '', trim: true })
+  referralCode!: string;
+
   @Prop({
     type: String,
     required: true,
@@ -78,11 +108,11 @@ export class Customer {
 
   @Prop({
     type: String,
-    enum: ['BRONZE', 'SILVER', 'GOLD', 'VIP'],
-    default: 'BRONZE',
+    default: '',
+    trim: true,
     index: true,
   })
-  tier!: CustomerTier;
+  tier!: string;
 
   @Prop({ type: String, default: 'EGP', trim: true })
   currency!: string;
@@ -148,6 +178,7 @@ export class Customer {
       apiEnabled: { type: Boolean, default: false },
       maskedApiToken: { type: String, default: null },
       apiTokenHash: { type: String, default: null, select: false },
+      apiTokenEncrypted: { type: String, default: null, select: false },
       allowedIps: { type: String, default: '' },
       webhookUrl: { type: String, default: '' },
       allowAllIps: { type: Boolean, default: false },
@@ -157,6 +188,7 @@ export class Customer {
       apiEnabled: false,
       maskedApiToken: null,
       apiTokenHash: null,
+      apiTokenEncrypted: null,
       allowedIps: '',
       webhookUrl: '',
       allowAllIps: false,
@@ -167,6 +199,7 @@ export class Customer {
     apiEnabled: boolean;
     maskedApiToken: string | null;
     apiTokenHash?: string | null;
+    apiTokenEncrypted?: string | null;
     allowedIps: string;
     webhookUrl: string;
     allowAllIps: boolean;

@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import { useMemo } from "react";
 import { UserAccountActions } from "@/components/layout/UserAccountActions";
 import { UserNavigation } from "@/components/layout/UserNavigation";
 import { UserProfileSidebar } from "@/components/layout/UserProfileSidebar";
@@ -23,6 +24,29 @@ export function RegisteredUserSidebar({
   isOpenDesktop,
   onSelectNavItem,
 }: RegisteredUserSidebarProps) {
+  const navSections = useMemo(() => {
+    if (!user.apiEnabled) {
+      return REGISTERED_USER_NAV_SECTIONS;
+    }
+    return REGISTERED_USER_NAV_SECTIONS.map((section) =>
+      section.id === "main-navigation"
+        ? {
+            ...section,
+            items: [
+              ...section.items,
+              {
+                id: "api-settings",
+                label: "إعدادات الـ API",
+                icon: "api",
+                href: "/api-settings",
+                routeExists: true,
+              },
+            ],
+          }
+        : section
+    );
+  }, [user.apiEnabled]);
+
   const handleSelectItem = (item: RegisteredNavItem) => {
     if (isOpenMobile) {
       onCloseMobile();
@@ -80,7 +104,7 @@ export function RegisteredUserSidebar({
 
           {/* B. Main Navigation, C. Communication, D. Account & Security */}
           <UserNavigation
-            sections={REGISTERED_USER_NAV_SECTIONS}
+            sections={navSections}
             onSelectItem={handleSelectItem}
           />
         </div>

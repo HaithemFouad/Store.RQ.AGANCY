@@ -41,6 +41,7 @@ export interface BenefitItem {
 
 export interface DemoUser {
   id: string;
+  customerCode?: string;
   name: string;
   firstName: string;
   lastName: string;
@@ -51,6 +52,7 @@ export interface DemoUser {
   accountStatus: "Active" | "Inactive";
   identityVerification: "Verified" | "Not verified";
   identityVerificationLabel: string;
+  apiEnabled?: boolean;
   avatarUrl?: string;
 }
 

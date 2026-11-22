@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { BenefitsSection } from "@/components/home/BenefitsSection";
 import { CategoriesSection } from "@/components/home/CategoriesSection";
 import { HeroSection } from "@/components/home/HeroSection";
@@ -11,15 +11,81 @@ import { AppFooter, InPageFooterNote } from "@/components/layout/AppFooter";
 import { AppHeader } from "@/components/layout/AppHeader";
 import { RegisteredUserSidebar } from "@/components/layout/RegisteredUserSidebar";
 import { WhatsAppFloatingButton } from "@/components/layout/WhatsAppFloatingButton";
-import { STORE_CATEGORIES } from "@/data/home-data";
-import { DEMO_USER, USER_ROUTES } from "@/data/user-data";
-import { isStoreSectionAvailable } from "@/lib/mock/admin-store";
-import type { RegisteredNavItem, StoreCategory } from "@/types/store";
+import { USER_ROUTES } from "@/data/user-data";
+import {
+  getCustomerMeApi,
+  resolveCustomerAssetUrl,
+  type CustomerProfile,
+} from "@/lib/api/customer-auth";
+import {
+  fetchPublicStoreSectionsApi,
+  type PublicStoreSection,
+} from "@/lib/api/storefront";
+import type { DemoUser, RegisteredNavItem, StoreCategory } from "@/types/store";
+
+function formatWalletBalance(balance: number, currency: string): string {
+  const formatted = Number(balance || 0).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const unit = currency === "EGP" ? "ج.م" : currency || "USD";
+  return `${formatted} ${unit}`;
+}
+
+function mapCustomerToSidebarUser(customer: CustomerProfile): DemoUser {
+  return {
+    id: customer.id,
+    customerCode: customer.customerCode,
+    name: customer.displayName,
+    firstName: customer.firstName,
+    lastName: customer.lastName,
+    email: customer.email,
+    username: customer.username || customer.customerCode,
+    walletBalance: formatWalletBalance(
+      customer.walletBalance,
+      customer.currency
+    ),
+    accountStatusLabel: "نشط",
+    accountStatus: "Active",
+    identityVerification: customer.kycVerified ? "Verified" : "Not verified",
+    identityVerificationLabel: customer.kycVerified ? "موثّق" : "غير موثّق",
+    apiEnabled: customer.apiEnabled,
+    avatarUrl: resolveCustomerAssetUrl(customer.avatarUrl),
+  };
+}
+
+function mapSectionToCategory(sec: PublicStoreSection): StoreCategory {
+  return {
+    id: sec.id,
+    slug: sec.id,
+    title: sec.name,
+    description:
+      sec.description ||
+      (sec.activeProductsCount > 0
+        ? `${sec.activeProductsCount} منتج متاح`
+        : "قسم معتمد في ركن روقان ستور"),
+    imageUrl: "",
+    badgeText:
+      sec.badgeText ||
+      (sec.activeProductsCount > 0
+        ? `${sec.activeProductsCount} منتج`
+        : "متاح"),
+    badgeIcon: sec.icon || "category",
+    badgeTone: "gold",
+    searchKeywords: [sec.name, sec.description].filter(Boolean),
+    isAvailable: sec.isActive && !sec.isArchived,
+  };
+}
 
 export function RegisteredUserHomepageShell() {
   const router = useRouter();
   const [searchQuery, setSearchQuery] = useState("");
-  const [catalogTick, setCatalogTick] = useState(0);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [user, setUser] = useState<DemoUser | null>(null);
+  const [sections, setSections] = useState<StoreCategory[]>([]);
+  const [sectionsLoading, setSectionsLoading] = useState(true);
+  const [sectionsError, setSectionsError] = useState<string | null>(null);
+
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isDesktopSidebarOpen, setIsDesktopSidebarOpen] = useState(true);
   const [selectedCategoryTitle, setSelectedCategoryTitle] = useState<
@@ -30,28 +96,57 @@ export function RegisteredUserHomepageShell() {
     href: string;
   } | null>(null);
 
-  useEffect(() => {
-    const syncCatalog = () => setCatalogTick((v) => v + 1);
-    syncCatalog();
-    window.addEventListener("rokn-store-catalog-updated", syncCatalog);
-    window.addEventListener("storage", syncCatalog);
-    return () => {
-      window.removeEventListener("rokn-store-catalog-updated", syncCatalog);
-      window.removeEventListener("storage", syncCatalog);
-    };
+  const loadSections = useCallback(async () => {
+    setSectionsLoading(true);
+    setSectionsError(null);
+    try {
+      const apiSections = await fetchPublicStoreSectionsApi();
+      setSections(apiSections.map(mapSectionToCategory));
+    } catch (err) {
+      setSections([]);
+      setSectionsError(
+        err instanceof Error
+          ? err.message
+          : "تعذر تحميل الأقسام حالياً، يرجى المحاولة لاحقاً."
+      );
+    } finally {
+      setSectionsLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      setAuthChecking(true);
+      try {
+        const me = await getCustomerMeApi();
+        if (!active) return;
+        if (!me) {
+          router.replace("/login");
+          return;
+        }
+        setUser(mapCustomerToSidebarUser(me.customer));
+        setAuthChecking(false);
+        void loadSections();
+      } catch {
+        if (active) {
+          router.replace("/login");
+        }
+      }
+    };
+    void init();
+    return () => {
+      active = false;
+    };
+  }, [router, loadSections]);
 
   const filteredCategories = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    const enriched = STORE_CATEGORIES.map((cat) => ({
-      ...cat,
-      isAvailable: catalogTick > 0 ? isStoreSectionAvailable(cat.id) : true,
-    }));
     if (!query) {
-      return enriched;
+      return sections;
     }
 
-    return enriched.filter((cat) => {
+    return sections.filter((cat) => {
       const matchesTitle = cat.title.toLowerCase().includes(query);
       const matchesDesc = cat.description.toLowerCase().includes(query);
       const matchesKeywords = cat.searchKeywords.some((kw) =>
@@ -59,7 +154,7 @@ export function RegisteredUserHomepageShell() {
       );
       return matchesTitle || matchesDesc || matchesKeywords;
     });
-  }, [searchQuery, catalogTick]);
+  }, [searchQuery, sections]);
 
   const handleSelectCategory = (category: StoreCategory) => {
     if (category.isAvailable === false) {
@@ -93,11 +188,26 @@ export function RegisteredUserHomepageShell() {
     }
   };
 
+  if (authChecking || !user) {
+    return (
+      <div className="min-h-screen bg-surface text-on-surface flex flex-col items-center justify-center gap-3 p-6">
+        <div className="w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center">
+          <span className="material-symbols-outlined text-primary-container animate-spin text-[22px]">
+            progress_activity
+          </span>
+        </div>
+        <p className="font-label-md text-xs text-secondary font-bold">
+          جاري تحميل بيانات حسابك...
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-surface text-on-surface">
       {/* Right Sidebar for Registered User (Collapsible on Desktop & Mobile) */}
       <RegisteredUserSidebar
-        user={DEMO_USER}
+        user={user}
         isOpenMobile={isMobileSidebarOpen}
         onCloseMobile={() => setIsMobileSidebarOpen(false)}
         isOpenDesktop={isDesktopSidebarOpen}
@@ -116,14 +226,14 @@ export function RegisteredUserHomepageShell() {
           onToggleDesktopSidebar={() =>
             setIsDesktopSidebarOpen((prev) => !prev)
           }
-          user={DEMO_USER}
+          user={user}
         />
 
         <main className="w-full pt-16 bg-surface flex-1">
           <div className="flex flex-col w-full">
-            {/* Top Announcement Banner (Showing Demo User's Centralized Wallet Balance) */}
+            {/* Top Announcement Banner (Showing Authenticated User's Real Wallet Balance) */}
             <AnnouncementBar
-              walletBalance={DEMO_USER.walletBalance}
+              walletBalance={user.walletBalance}
               addBalanceHref={USER_ROUTES.charge}
             />
 
@@ -166,18 +276,21 @@ export function RegisteredUserHomepageShell() {
                 onSearchChange={setSearchQuery}
               />
 
-              {/* 1. Promotional Hero Banner */}
-              <HeroSection />
+              {/* 1. Promotional Hero Banner (without Register CTA) */}
+              <HeroSection showRegisterCta={false} />
 
-              {/* 2. Store Categories Grid (4 Columns x 2 Rows) */}
+              {/* 2. Store Categories Grid */}
               <CategoriesSection
                 categories={filteredCategories}
-                totalCount={STORE_CATEGORIES.length}
+                totalCount={sections.length}
+                loading={sectionsLoading}
+                loadError={sectionsError}
                 searchQuery={searchQuery}
                 selectedCategoryTitle={selectedCategoryTitle}
                 onSelectCategory={handleSelectCategory}
                 onClearSearch={() => setSearchQuery("")}
                 onDismissNotice={() => setSelectedCategoryTitle(null)}
+                onRetry={() => void loadSections()}
               />
 
               {/* 3. Why Choose Rokn Rawaqan Feature Bar */}

@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { Alexandria } from "next/font/google";
 import { RegistrationProvider } from "@/components/auth/RegistrationContext";
 import { StoreLoadingScreen } from "@/components/layout/StoreLoadingScreen";
+import { QueryProvider } from "@/components/providers/QueryProvider";
 import "./globals.css";
 
 const alexandria = Alexandria({
@@ -39,12 +40,14 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         />
       </head>
       <body className="bg-surface font-body-md text-body-md text-on-surface antialiased min-h-screen">
-        <RegistrationProvider>
-          <Suspense fallback={null}>
-            <StoreLoadingScreen />
-          </Suspense>
-          {children}
-        </RegistrationProvider>
+        <QueryProvider>
+          <RegistrationProvider>
+            <Suspense fallback={null}>
+              <StoreLoadingScreen />
+            </Suspense>
+            {children}
+          </RegistrationProvider>
+        </QueryProvider>
       </body>
     </html>
   );

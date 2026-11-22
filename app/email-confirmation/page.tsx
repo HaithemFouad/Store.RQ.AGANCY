@@ -2,13 +2,20 @@
 
 import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useRegistration } from "@/components/auth/RegistrationContext";
+import {
+  resendCustomerOtpApi,
+  verifyCustomerOtpApi,
+} from "@/lib/api/customer-auth";
 import { STORE_CONFIG } from "@/lib/config";
 
 export default function EmailConfirmationPage() {
-  const { data, updateData } = useRegistration();
-  const displayEmail = data.email.trim() || "rawaqan.vip@gmail.com";
+  const router = useRouter();
+  const { data, updateData, resetData } = useRegistration();
+  const displayEmail = data.email.trim();
+  const [submitting, setSubmitting] = useState(false);
 
   const [isEditingEmail, setIsEditingEmail] = useState(false);
   const [editedEmail, setEditedEmail] = useState(displayEmail);
@@ -105,29 +112,66 @@ export default function EmailConfirmationPage() {
     setIsEditingEmail(true);
   };
 
-  const handleSaveEmail = () => {
+  const handleSaveEmail = async () => {
     const trimmed = editedEmail.trim();
-    if (trimmed && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+    if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      setOtpError("يرجى إدخال بريد إلكتروني صحيح.");
+      return;
+    }
+    if (!displayEmail) {
       updateData({ email: trimmed });
       setIsEditingEmail(false);
-      setRemainingSeconds(60);
-      showToast("تم تحديث البريد الإلكتروني بنجاح");
+      return;
+    }
+    setSubmitting(true);
+    setOtpError(null);
+    try {
+      const res = await resendCustomerOtpApi({
+        email: displayEmail,
+        newEmail: trimmed,
+      });
+      updateData({ email: res.email });
+      setIsEditingEmail(false);
+      setRemainingSeconds(res.resendCooldownSeconds);
+      showToast("تم تحديث البريد الإلكتروني وإرسال رمز تحقق جديد");
+    } catch (err) {
+      setOtpError(
+        err instanceof Error ? err.message : "تعذر تحديث البريد الإلكتروني."
+      );
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const handleResendCode = () => {
-    // TODO(BACKEND): Connect OTP resend API endpoint here.
-    setRemainingSeconds(60);
-    setOtpDigits(["", "", "", "", "", ""]);
+  const handleResendCode = async () => {
+    if (!displayEmail || submitting) return;
+    setSubmitting(true);
     setOtpError(null);
     setFrontendActivationNotice(null);
-    showToast("طلب إعادة إرسال الرمز جاهز (سيتم الإرسال الفعلي عند ربط الخادم)");
-    otpInputRefs.current[0]?.focus();
+    try {
+      const res = await resendCustomerOtpApi({ email: displayEmail });
+      setRemainingSeconds(res.resendCooldownSeconds);
+      setOtpDigits(["", "", "", "", "", ""]);
+      showToast("تم إرسال رمز تحقق جديد إلى بريدك الإلكتروني");
+      otpInputRefs.current[0]?.focus();
+    } catch (err) {
+      setOtpError(
+        err instanceof Error ? err.message : "تعذر إعادة إرسال الرمز."
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const handleVerifySubmit = () => {
+  const handleVerifySubmit = async () => {
+    if (submitting) return;
     setOtpError(null);
     setFrontendActivationNotice(null);
+
+    if (!displayEmail) {
+      setOtpError("لا يوجد بريد إلكتروني مسجل في هذه الجلسة، يرجى التسجيل أولاً.");
+      return;
+    }
 
     const code = otpDigits.join("");
     if (code.length < 6) {
@@ -139,11 +183,19 @@ export default function EmailConfirmationPage() {
       return;
     }
 
-    // TODO(BACKEND): Verify 6-digit OTP code against backend verification service.
-    // Per specification: Do NOT pretend that the email has been verified by a real server.
-    setFrontendActivationNotice(
-      `تم التحقق من صيغة الكود (${code}) للبريد ${displayEmail} — سيتم تفعيل الحساب فعلياً عند ربط الخادم (Backend).`
-    );
+    setSubmitting(true);
+    try {
+      await verifyCustomerOtpApi({ email: displayEmail, code });
+      resetData();
+      showToast("تم تفعيل حسابك بنجاح! جاري تحويلك...");
+      router.push("/home_user");
+    } catch (err) {
+      setOtpError(
+        err instanceof Error ? err.message : "رمز التحقق غير صحيح."
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const formattedCountdown = `(00:${

@@ -3,7 +3,11 @@
 import Image from "next/image";
 import Link from "next/link";
 
-export function HeroSection() {
+export function HeroSection({
+  showRegisterCta = true,
+}: {
+  showRegisterCta?: boolean;
+}) {
   const handleSmoothScrollToCategories = (
     e: React.MouseEvent<HTMLAnchorElement>
   ) => {
@@ -69,15 +73,17 @@ export function HeroSection() {
               </span>
             </a>
 
-            <Link
-              href="/register"
-              className="inline-flex items-center justify-center gap-2 px-space-md py-3 rounded-xl bg-surface-bright/70 hover:bg-surface-bright text-on-surface backdrop-blur-md font-label-lg text-label-lg transition-all cursor-pointer"
-            >
-              <span className="material-symbols-outlined text-[20px] text-tertiary">
-                person_add
-              </span>
-              <span>إنشاء حساب مجاني</span>
-            </Link>
+            {showRegisterCta && (
+              <Link
+                href="/register"
+                className="inline-flex items-center justify-center gap-2 px-space-md py-3 rounded-xl bg-surface-bright/70 hover:bg-surface-bright text-on-surface backdrop-blur-md font-label-lg text-label-lg transition-all cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[20px] text-tertiary">
+                  person_add
+                </span>
+                <span>إنشاء حساب مجاني</span>
+              </Link>
+            )}
           </div>
         </div>
       </div>

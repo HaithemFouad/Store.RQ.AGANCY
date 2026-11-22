@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { AdminPageSkeleton } from "@/components/admin/AdminStateFeedback";
 import { OrdersManagement } from "@/components/admin/orders/OrdersManagement";
 
 async function OrderDetailContent({
@@ -16,13 +17,7 @@ export default function AdminOrderDetailPage({
   params: Promise<{ id: string }>;
 }) {
   return (
-    <Suspense
-      fallback={
-        <div className="p-6 text-sm text-on-surface-variant">
-          جاري تحميل تفاصيل الطلب...
-        </div>
-      }
-    >
+    <Suspense fallback={<AdminPageSkeleton variant="detail" />}>
       <OrderDetailContent params={params} />
     </Suspense>
   );

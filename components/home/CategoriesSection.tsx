@@ -1,26 +1,33 @@
 "use client";
 
+import Link from "next/link";
 import { CategoryCard } from "@/components/home/CategoryCard";
 import type { StoreCategory } from "@/types/store";
 
 interface CategoriesSectionProps {
   categories: StoreCategory[];
   totalCount: number;
+  loading?: boolean;
+  loadError?: string | null;
   searchQuery: string;
   selectedCategoryTitle: string | null;
   onSelectCategory: (category: StoreCategory) => void;
   onClearSearch: () => void;
   onDismissNotice: () => void;
+  onRetry?: () => void;
 }
 
 export function CategoriesSection({
   categories,
   totalCount,
+  loading = false,
+  loadError = null,
   searchQuery,
   selectedCategoryTitle,
   onSelectCategory,
   onClearSearch,
   onDismissNotice,
+  onRetry,
 }: CategoriesSectionProps) {
   return (
     <section
@@ -44,16 +51,18 @@ export function CategoriesSection({
           </p>
         </div>
 
-        <div className="hidden sm:flex items-center gap-2 text-on-surface-variant font-label-md text-label-md bg-surface-container px-3 py-1.5 rounded-lg">
-          <span className="material-symbols-outlined text-[18px] text-tertiary">
-            grid_view
-          </span>
-          <span>
-            {searchQuery
-              ? `${categories.length} من ${totalCount} أقسام مطابقة`
-              : `${totalCount} أقسام رئيسية معتمدة`}
-          </span>
-        </div>
+        {!loading && totalCount > 0 && (
+          <div className="hidden sm:flex items-center gap-2 text-on-surface-variant font-label-md text-label-md bg-surface-container px-3 py-1.5 rounded-lg">
+            <span className="material-symbols-outlined text-[18px] text-tertiary">
+              grid_view
+            </span>
+            <span>
+              {searchQuery
+                ? `${categories.length} من ${totalCount} أقسام مطابقة`
+                : `${totalCount} أقسام رئيسية معتمدة`}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Lightweight Frontend Feedback Notice when a category card is clicked */}
@@ -85,8 +94,64 @@ export function CategoriesSection({
         </div>
       )}
 
-      {/* Matrix Grid: 4 cols on desktop, 3 on tablet, 2 on mobile */}
-      {categories.length > 0 ? (
+      {/* Matrix Grid / Loading / Empty States */}
+      {loading ? (
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-gutter sm:gap-gutter-desktop w-full">
+          {[1, 2, 3, 4].map((n) => (
+            <div
+              key={n}
+              className="rounded-2xl bg-surface-container-low border border-surface-container-highest/40 overflow-hidden animate-pulse"
+            >
+              <div className="aspect-square w-full bg-surface-container-high/70" />
+              <div className="p-space-md space-y-2">
+                <div className="h-5 w-2/3 mx-auto rounded bg-surface-container-highest/50" />
+                <div className="h-4 w-4/5 mx-auto rounded bg-surface-container-highest/30" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : totalCount === 0 ? (
+        <div className="w-full rounded-3xl bg-surface-container-low border border-dashed border-primary-container/30 p-space-xl flex flex-col items-center justify-center text-center gap-space-md shadow-xl">
+          <div className="w-16 h-16 rounded-2xl bg-primary-container/15 border border-primary-container/30 flex items-center justify-center text-primary-container">
+            <span className="material-symbols-outlined text-[34px]">
+              {loadError ? "cloud_off" : "inventory_2"}
+            </span>
+          </div>
+          <div className="space-y-2 max-w-lg">
+            <h3 className="font-headline-md text-title-lg text-on-surface font-bold">
+              لا يتواجد منتجات في الفترة الحالية
+            </h3>
+            <p className="font-body-md text-body-md text-on-surface-variant leading-relaxed">
+              {loadError
+                ? loadError
+                : "لا يتواجد منتجات في الفترة الحالية، الرجاء العودة في وقت لاحق أو حاول تسجيل الدخول إلى حسابك."}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            <Link
+              href="/login"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary-container text-on-primary-container font-label-lg text-label-lg font-bold hover:bg-primary-fixed transition-colors shadow-[0_0_18px_rgba(255,196,0,0.22)]"
+            >
+              <span className="material-symbols-outlined text-[18px]">
+                login
+              </span>
+              <span>تسجيل الدخول إلى حسابك</span>
+            </Link>
+            {onRetry && (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-surface-container-high border border-surface-container-highest text-on-surface font-label-lg text-label-lg font-bold hover:border-primary-container/40 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">
+                  refresh
+                </span>
+                <span>تحديث</span>
+              </button>
+            )}
+          </div>
+        </div>
+      ) : categories.length > 0 ? (
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-gutter sm:gap-gutter-desktop w-full">
           {categories.map((category) => (
             <CategoryCard
@@ -105,7 +170,7 @@ export function CategoriesSection({
             لا توجد أقسام مطابقة لبحثك &quot;{searchQuery}&quot;
           </p>
           <p className="font-body-md text-body-md text-on-surface-variant">
-            جرب البحث بكلمات أخرى مثل: شحن التطبيقات، الألعاب، بطاقات رقمية، VIP
+            جرب البحث بكلمات أخرى
           </p>
           <button
             type="button"

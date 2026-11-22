@@ -34,7 +34,7 @@ export class CustomerOrder {
       displayName: { type: String, required: true },
       email: { type: String, required: true },
       phone: { type: String, default: '' },
-      tier: { type: String, default: 'BRONZE' },
+      tier: { type: String, default: '' },
     },
     required: true,
   })

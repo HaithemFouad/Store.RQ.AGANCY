@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useAdminShell } from "@/app/admin/layout";
+import { useAdminShell } from "@/components/admin/AdminShellProvider";
 import { AdminPageSkeleton } from "@/components/admin/AdminStateFeedback";
 import {
   addAdminOrderNoteApi,

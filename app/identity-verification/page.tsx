@@ -1,24 +1,102 @@
 "use client";
 
 import type { ChangeEvent, FormEvent } from "react";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { UserPageLayout } from "@/components/layout/UserPageLayout";
-import { DEMO_USER } from "@/data/user-data";
+import {
+  getCustomerMeApi,
+  type CustomerProfile,
+} from "@/lib/api/customer-auth";
+import {
+  fetchMyKycStatusApi,
+  submitCustomerKycApi,
+  type CustomerKycDocType,
+  type CustomerKycOverview,
+} from "@/lib/api/customer-kyc";
+import type { DemoUser } from "@/types/store";
 
-type DocumentType = "national_id" | "passport" | "driver_license";
+type DocumentType = CustomerKycDocType;
+
+function mapCustomerToUser(customer: CustomerProfile): DemoUser {
+  const formatted = Number(customer.walletBalance || 0).toLocaleString(
+    "en-US",
+    { minimumFractionDigits: 2, maximumFractionDigits: 2 }
+  );
+  const unit = customer.currency === "EGP" ? "ج.م" : customer.currency || "USD";
+  return {
+    id: customer.id,
+    customerCode: customer.customerCode,
+    name: customer.displayName,
+    firstName: customer.firstName,
+    lastName: customer.lastName,
+    email: customer.email,
+    username: customer.username || customer.customerCode,
+    walletBalance: `${formatted} ${unit}`,
+    accountStatusLabel: "نشط",
+    accountStatus: "Active",
+    identityVerification: customer.kycVerified ? "Verified" : "Not verified",
+    identityVerificationLabel: customer.kycVerified ? "موثّق" : "غير موثّق",
+    apiEnabled: customer.apiEnabled,
+  };
+}
 
 export default function IdentityVerificationPage() {
+  const router = useRouter();
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [sidebarUser, setSidebarUser] = useState<DemoUser | undefined>(
+    undefined
+  );
+  const [kycOverview, setKycOverview] = useState<CustomerKycOverview | null>(
+    null
+  );
   const [docType, setDocType] = useState<DocumentType>("national_id");
-  const [fullNameAr, setFullNameAr] = useState(DEMO_USER.name);
+  const [fullNameAr, setFullNameAr] = useState("");
   const [idNumber, setIdNumber] = useState("");
   const [country, setCountry] = useState("مصر (Egypt)");
   const [frontFileName, setFrontFileName] = useState<string | null>(null);
   const [backFileName, setBackFileName] = useState<string | null>(null);
   const [selfieFileName, setSelfieFileName] = useState<string | null>(null);
-  const [verificationStatus, setVerificationStatus] = useState<
-    "unverified" | "pending"
-  >("unverified");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const me = await getCustomerMeApi();
+      if (!me) {
+        router.replace("/login");
+        return;
+      }
+      setSidebarUser(mapCustomerToUser(me.customer));
+      setFullNameAr(me.customer.displayName);
+      if (me.customer.countryName) {
+        setCountry(me.customer.countryName);
+      }
+      const overview = await fetchMyKycStatusApi();
+      setKycOverview(overview);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "تعذر تحميل حالة التوثيق."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [router]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const verificationStatus: "unverified" | "pending" | "approved" | "rejected" =
+    kycOverview?.kycVerified || kycOverview?.latestRequest?.status === "approved"
+      ? "approved"
+      : kycOverview?.latestRequest?.status === "pending"
+        ? "pending"
+        : kycOverview?.latestRequest?.status === "rejected" ||
+            kycOverview?.latestRequest?.status === "needs_resubmit"
+          ? "rejected"
+          : "unverified";
 
   const handleFileSelect =
     (setter: (val: string | null) => void) =>
@@ -30,8 +108,9 @@ export default function IdentityVerificationPage() {
       }
     };
 
-  const handleSubmitKyc = (e: FormEvent) => {
+  const handleSubmitKyc = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     if (!idNumber.trim() || idNumber.trim().length < 6) {
       setErrorMessage("يرجى إدخال رقم الهوية أو جواز السفر بشكل صحيح.");
       return;
@@ -41,12 +120,30 @@ export default function IdentityVerificationPage() {
       return;
     }
     setErrorMessage(null);
-    // TODO(BACKEND): Call `kycService.submitIdentityVerification(...)` with uploaded files
-    setVerificationStatus("pending");
+    setSubmitting(true);
+    try {
+      const created = await submitCustomerKycApi({
+        docType,
+        idNumber: idNumber.trim(),
+        country: country.trim(),
+        frontImageUrl: frontFileName,
+        selfieImageUrl: selfieFileName || undefined,
+      });
+      setKycOverview((prev) => ({
+        kycVerified: prev?.kycVerified ?? false,
+        latestRequest: created,
+      }));
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "تعذر إرسال طلب التوثيق."
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
-    <UserPageLayout maxWidthClass="max-w-[1160px]">
+    <UserPageLayout maxWidthClass="max-w-[1160px]" user={sidebarUser}>
       {/* Page Header & Current KYC Status */}
       <section className="relative rounded-3xl overflow-hidden bg-gradient-to-l from-on-secondary-fixed via-surface-container to-surface p-6 md:p-8 border border-secondary-container/40 shadow-2xl">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
@@ -87,17 +184,26 @@ export default function IdentityVerificationPage() {
               </span>
               <strong
                 className={`text-sm font-headline-md font-extrabold ${
+                  verificationStatus === "approved" ||
                   verificationStatus === "pending"
                     ? "text-tertiary"
-                    : "text-amber-400"
+                    : verificationStatus === "rejected"
+                      ? "text-error"
+                      : "text-amber-400"
                 }`}
               >
-                {verificationStatus === "pending"
-                  ? "قيد المراجعة الفنية"
-                  : DEMO_USER.identityVerificationLabel}
+                {loading
+                  ? "جاري التحقق..."
+                  : verificationStatus === "approved"
+                    ? "موثّق بالكامل"
+                    : verificationStatus === "pending"
+                      ? "قيد المراجعة الفنية"
+                      : verificationStatus === "rejected"
+                        ? "مرفوض — يرجى إعادة التقديم"
+                        : "غير موثّق"}
               </strong>
               <span className="text-[10px] text-on-surface-variant block mt-0.5">
-                { DEMO_USER.email }
+                {sidebarUser?.email || "—"}
               </span>
             </div>
           </div>
@@ -191,18 +297,26 @@ export default function IdentityVerificationPage() {
               </span>
               <span>
                 تم استلام طلب توثيق الهوية بنجاح! سيقوم فريق المراجعة بتفعيل
-                الشارة الموثقة خلال أقل من ساعتين.
+                الشارة الموثقة فور انتهاء الفحص.
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setVerificationStatus("unverified")}
-              className="text-xs underline cursor-pointer shrink-0"
-            >
-              تعديل المستندات
-            </button>
           </div>
         )}
+
+        {verificationStatus === "rejected" &&
+          kycOverview?.latestRequest?.rejectionReason && (
+            <div
+              role="alert"
+              className="p-4 rounded-2xl bg-error-container/30 border border-error/40 text-error text-xs md:text-sm font-bold flex items-center gap-2.5"
+            >
+              <span className="material-symbols-outlined text-[20px]">
+                error
+              </span>
+              <span>
+                سبب الرفض: {kycOverview.latestRequest.rejectionReason}
+              </span>
+            </div>
+          )}
 
         {/* Document Type Selector */}
         <div className="space-y-2">
@@ -361,12 +475,21 @@ export default function IdentityVerificationPage() {
         <div className="pt-2 flex justify-end">
           <button
             type="submit"
-            className="w-full sm:w-auto px-8 py-3.5 rounded-xl bg-gradient-to-r from-primary-container to-primary text-surface-container-lowest font-headline-md text-sm font-extrabold flex items-center justify-center gap-2 shadow-[0_0_25px_rgba(255,196,0,0.3)] hover:brightness-110 transition-all cursor-pointer"
+            disabled={submitting || verificationStatus === "pending" || verificationStatus === "approved"}
+            className="w-full sm:w-auto px-8 py-3.5 rounded-xl bg-gradient-to-r from-primary-container to-primary text-surface-container-lowest font-headline-md text-sm font-extrabold flex items-center justify-center gap-2 shadow-[0_0_25px_rgba(255,196,0,0.3)] hover:brightness-110 transition-all cursor-pointer disabled:opacity-60"
           >
             <span className="material-symbols-outlined text-[20px]">
               verified_user
             </span>
-            <span>إرسال طلب توثيق الهوية</span>
+            <span>
+              {submitting
+                ? "جاري الإرسال..."
+                : verificationStatus === "approved"
+                  ? "تم توثيق الحساب"
+                  : verificationStatus === "pending"
+                    ? "الطلب قيد المراجعة"
+                    : "إرسال طلب توثيق الهوية"}
+            </span>
           </button>
         </div>
       </form>

@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useAdminShell } from "@/app/admin/layout";
+import { useAdminShell } from "@/components/admin/AdminShellProvider";
 import { AdminPageSkeleton } from "@/components/admin/AdminStateFeedback";
 import {
   AdminDepositsApiError,

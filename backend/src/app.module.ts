@@ -9,9 +9,13 @@ import { HealthModule } from './health/health.module';
 import { AdminsModule } from './modules/admins/admins.module';
 import { AuditLogsModule } from './modules/audit-logs/audit-logs.module';
 import { AuthModule } from './modules/auth/auth.module';
+import { CustomerAuthModule } from './modules/customer-auth/customer-auth.module';
 import { CustomersModule } from './modules/customers/customers.module';
+import { FavoritesModule } from './modules/favorites/favorites.module';
+import { LoyaltyModule } from './modules/loyalty/loyalty.module';
 import { PaymentMethodsModule } from './modules/payment-methods/payment-methods.module';
 import { ProvidersModule } from './modules/providers/providers.module';
+import { ReportsModule } from './modules/reports/reports.module';
 import { RolesModule } from './modules/roles/roles.module';
 import { StoreModule } from './modules/store/store.module';
 
@@ -19,6 +23,7 @@ import { StoreModule } from './modules/store/store.module';
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      envFilePath: ['.env', '../.env'],
       load: [configuration],
       validate: validateEnv,
     }),
@@ -37,9 +42,13 @@ import { StoreModule } from './modules/store/store.module';
     AdminsModule,
     AuditLogsModule,
     AuthModule,
+    CustomerAuthModule,
     CustomersModule,
+    FavoritesModule,
+    LoyaltyModule,
     PaymentMethodsModule,
     ProvidersModule,
+    ReportsModule,
     StoreModule,
     HealthModule,
   ],

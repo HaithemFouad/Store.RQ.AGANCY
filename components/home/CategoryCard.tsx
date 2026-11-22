@@ -41,15 +41,25 @@ export function CategoryCard({
       }`}
     >
       <div className="relative w-full aspect-square overflow-hidden bg-surface-container-lowest">
-        <Image
-          src={category.imageUrl}
-          alt={category.title}
-          fill
-          sizes="(max-width: 768px) 50vw, (max-width: 1024px) 33vw, 280px"
-          className={`object-cover transition-transform duration-500 ${
-            isAvailable ? "group-hover:scale-105" : ""
-          }`}
-        />
+        {category.imageUrl ? (
+          <Image
+            src={category.imageUrl}
+            alt={category.title}
+            fill
+            sizes="(max-width: 768px) 50vw, (max-width: 1024px) 33vw, 280px"
+            className={`object-cover transition-transform duration-500 ${
+              isAvailable ? "group-hover:scale-105" : ""
+            }`}
+          />
+        ) : (
+          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-surface-container-high via-surface-container to-surface-container-lowest">
+            <div className="w-20 h-20 rounded-3xl bg-primary-container/15 border border-primary-container/30 flex items-center justify-center text-primary-container shadow-[0_0_24px_rgba(255,196,0,0.18)] transition-transform duration-300 group-hover:scale-110">
+              <span className="material-symbols-outlined text-[42px]">
+                {category.badgeIcon || "category"}
+              </span>
+            </div>
+          </div>
+        )}
         <div className="absolute inset-0 bg-gradient-to-t from-surface-container-high via-transparent to-transparent opacity-80" />
         {isAvailable ? (
           <span

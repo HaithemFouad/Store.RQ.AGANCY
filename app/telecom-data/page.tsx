@@ -3,7 +3,18 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { UserPageLayout } from "@/components/layout/UserPageLayout";
+import {
+  DigitalCardsGridSkeleton,
+  LoadMoreTrigger,
+} from "@/components/store/StorefrontProductSkeletons";
 import { USER_ROUTES } from "@/data/user-data";
+import type { PublicStoreProduct } from "@/lib/api/storefront";
+import {
+  useDebouncedProductSearch,
+  useInfiniteStoreProducts,
+  useIntersectionLoadMore,
+  useStorefrontSections,
+} from "@/lib/hooks/useStorefrontCatalog";
 import { isStoreProductAvailable } from "@/lib/mock/admin-store";
 
 type TelecomFilter =
@@ -195,6 +206,64 @@ const TELECOM_SERVICES: TelecomServiceCard[] = [
 
 const QUICK_AMOUNTS = [10, 15, 20, 25, 30, 50, 100, 200];
 
+function mapApiProductToTelecomService(
+  product: PublicStoreProduct
+): TelecomServiceCard {
+  const nameLower = `${product.name} ${product.nameEn || ""}`.toLowerCase();
+  const operator: TelecomServiceCard["operator"] = nameLower.includes("orange") ||
+    nameLower.includes("أورنج")
+    ? "orange"
+    : nameLower.includes("etisalat") || nameLower.includes("اتصالات")
+      ? "etisalat"
+      : nameLower.includes("we") || nameLower.includes("وي")
+        ? "we"
+        : "vodafone";
+  const accentHex =
+    operator === "orange"
+      ? "#f97316"
+      : operator === "etisalat"
+        ? "#22c55e"
+        : operator === "we"
+          ? "#a855f7"
+          : "#ef4444";
+  const prefix =
+    operator === "orange"
+      ? "012"
+      : operator === "etisalat"
+        ? "011"
+        : operator === "we"
+          ? "015"
+          : "010";
+  const type: TelecomServiceCard["type"] =
+    nameLower.includes("نت") || nameLower.includes("internet")
+      ? "internet"
+      : "recharge";
+  const basePrice =
+    product.singlePrice?.sellPrice ??
+    product.packages?.[0]?.sellPrice ??
+    product.sellPrice ??
+    10;
+
+  return {
+    id: product.id,
+    operator,
+    type,
+    titleAr: product.name,
+    subtitleEn: product.nameEn || "Telecom & Data",
+    description: product.description || "شحن رصيد وباقات إنترنت فورية",
+    topLeftBadge: product.fulfillment === "auto" ? "تسليم فوري" : "معتمد",
+    topLeftTone: product.fulfillment === "auto" ? "mint" : "gold",
+    topRightBadge: type === "internet" ? "باقات إنترنت" : "شحن رصيد",
+    accentHex,
+    icon: type === "internet" ? "wifi" : "cell_tower",
+    bottomLeftText: "تنفيذ فوري",
+    bottomLeftIcon: "bolt",
+    priceRangeText: `ابتداءً من ${Number(basePrice)} ${product.currency === "EGP" ? "ج.م" : product.currency || "EGP"}`,
+    prefix,
+    serviceLabel: product.name,
+  };
+}
+
 export default function TelecomDataPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [activeFilter, setActiveFilter] = useState<TelecomFilter>("all");
@@ -222,21 +291,52 @@ export default function TelecomDataPage() {
   const [isSuccessView, setIsSuccessView] = useState(false);
   const [txnId, setTxnId] = useState("#TEL-94821");
 
+  const { data: sections } = useStorefrontSections();
+  const matchedSectionId = useMemo(() => {
+    const found = sections?.find(
+      (s) =>
+        s.name.includes("اتصال") ||
+        s.name.includes("إنترنت") ||
+        s.name.toLowerCase().includes("telecom")
+    );
+    return found?.id;
+  }, [sections]);
+
+  const productsQuery = useInfiniteStoreProducts(matchedSectionId);
+  const searchState = useDebouncedProductSearch(searchQuery, matchedSectionId);
+  const sentinelRef = useIntersectionLoadMore({
+    hasNextPage: Boolean(productsQuery.hasNextPage) && !searchState.isSearchActive,
+    isFetchingNextPage: productsQuery.isFetchingNextPage,
+    fetchNextPage: productsQuery.fetchNextPage,
+  });
+
+  const apiServices = useMemo(() => {
+    const rawItems = searchState.isSearchActive
+      ? (searchState.data ?? [])
+      : (productsQuery.data?.pages.flatMap((p) => p.items) ?? []);
+    return rawItems.map(mapApiProductToTelecomService);
+  }, [searchState.isSearchActive, searchState.data, productsQuery.data]);
+
+  const isCatalogLoading = searchState.isSearchActive
+    ? searchState.isLoading
+    : productsQuery.isLoading;
+
   const filteredServices = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    return TELECOM_SERVICES.filter((srv) => {
+    return apiServices.filter((srv) => {
       const matchesFilter =
         activeFilter === "all" ||
         srv.type === activeFilter ||
         srv.operator === activeFilter;
       const matchesQuery =
+        searchState.isSearchActive ||
         !query ||
         srv.titleAr.toLowerCase().includes(query) ||
         srv.subtitleEn.toLowerCase().includes(query) ||
         srv.description.toLowerCase().includes(query);
       return matchesFilter && matchesQuery;
     });
-  }, [searchQuery, activeFilter]);
+  }, [apiServices, searchQuery, activeFilter, searchState.isSearchActive]);
 
   const isPhoneValid = /^01[0125][0-9]{8}$/.test(phoneNumber.trim());
 
@@ -468,7 +568,10 @@ export default function TelecomDataPage() {
       </div>
 
       {/* 5. Telecom Cards Grid (4 Desktop, 3 Tablet, 2 Mobile) */}
-      {filteredServices.length > 0 ? (
+      {isCatalogLoading ? (
+        <DigitalCardsGridSkeleton count={8} />
+      ) : filteredServices.length > 0 ? (
+        <>
         <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-gutter-desktop">
           {filteredServices.map((srv) => {
             const leftBadgeStyle =
@@ -578,6 +681,15 @@ export default function TelecomDataPage() {
             );
           })}
         </div>
+        {!searchState.isSearchActive && (
+          <LoadMoreTrigger
+            sentinelRef={sentinelRef}
+            hasNextPage={Boolean(productsQuery.hasNextPage)}
+            isFetchingNextPage={productsQuery.isFetchingNextPage}
+            onLoadMore={() => void productsQuery.fetchNextPage()}
+          />
+        )}
+        </>
       ) : (
         <div className="flex flex-col items-center justify-center py-16 text-center bg-surface-container rounded-2xl border border-secondary-container/25">
           <div className="w-16 h-16 rounded-full bg-surface-container-high flex items-center justify-center text-on-surface-variant mb-4">

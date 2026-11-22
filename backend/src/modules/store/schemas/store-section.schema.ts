@@ -37,3 +37,4 @@ export class StoreSection {
 }
 
 export const StoreSectionSchema = SchemaFactory.createForClass(StoreSection);
+StoreSectionSchema.index({ isActive: 1, isArchived: 1, order: 1, createdAt: 1 });

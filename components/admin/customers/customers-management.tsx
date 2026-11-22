@@ -4,6 +4,10 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AdminPageSkeleton } from "@/components/admin/AdminStateFeedback";
 import {
+  fetchAdminLoyaltyTiersApi,
+  type ApiLoyaltyTier,
+} from "@/lib/api/admin-loyalty";
+import {
   addAdminCustomerNoteApi,
   addAdminCustomerRestrictionApi,
   AdminCustomersApiError,
@@ -309,6 +313,7 @@ function CustomerDetailsView({
     Array<Record<string, unknown>>
   >([]);
   const [allSegments, setAllSegments] = useState<CustomerSegment[]>([]);
+  const [loyaltyTiers, setLoyaltyTiers] = useState<ApiLoyaltyTier[]>([]);
   const [loadingDetail, setLoadingDetail] = useState(true);
   const [revealedToken, setRevealedToken] = useState<string | null>(null);
 
@@ -328,15 +333,17 @@ function CustomerDetailsView({
   const loadDetail = useCallback(async () => {
     setLoadingDetail(true);
     try {
-      const [detail, segs] = await Promise.all([
+      const [detail, segs, tiers] = await Promise.all([
         fetchAdminCustomerDetailApi(id),
         fetchAdminCustomerSegmentsApi().catch(() => []),
+        fetchAdminLoyaltyTiersApi().catch(() => []),
       ]);
       setC(detail.customer);
       setOrders(detail.orders ?? []);
       setDeposits(detail.deposits ?? []);
       setTransactions(detail.transactions ?? []);
       setAllSegments(segs);
+      setLoyaltyTiers(tiers);
     } catch (err) {
       setC(null);
       notify(
@@ -833,7 +840,7 @@ function CustomerDetailsView({
                 ["البريد الإلكتروني", c.email],
                 ["رقم الهاتف", c.phone],
                 ["نوع الحساب", customerRoleLabels[c.role]],
-                ["مستوى الولاء", c.tier],
+                ["مستوى الولاء", c.tier || "بدون مستوى"],
                 ["تاريخ التسجيل", formatDate(c.registeredAt)],
                 ["الوسوم التصنيفية", c.tags.join(" ، ") || "لا توجد"],
               ].map(([label, val]) => (
@@ -856,32 +863,35 @@ function CustomerDetailsView({
                   تغيير الفئة والمستوى:
                 </span>
                 <select
-                  aria-label="نوع الحساب"
-                  value={c.role}
+                  aria-label="فئة وشريحة العميل"
+                  value={c.segmentIds[0] || "BASE_CUSTOMER"}
                   onChange={async (e) => {
+                    const nextVal = e.target.value;
                     try {
-                      await updateAdminCustomerRoleTierApi(
-                        c.id,
-                        e.target.value as CustomerRole,
-                        c.tier
-                      );
+                      await updateAdminCustomerWholesaleApi(c.id, {
+                        segmentIds:
+                          nextVal === "BASE_CUSTOMER" ? [] : [nextVal],
+                      });
                       await loadDetail();
                       onMutate();
-                      notify("success", "تم تحديث نوع حساب العميل");
+                      notify("success", "تم تحديث شريحة العميل");
                     } catch (err) {
                       notify(
                         "error",
                         err instanceof AdminCustomersApiError || err instanceof Error
                           ? err.message
-                          : "تعذر تحديث نوع الحساب."
+                          : "تعذر تحديث شريحة العميل."
                       );
                     }
                   }}
                   className="h-9 px-2.5 rounded-xl bg-surface-container-lowest border border-surface-container-highest text-xs font-bold text-on-surface"
                 >
-                  <option value="CUSTOMER">عميل متجر</option>
-                  <option value="WHOLESALE">تاجر جملة / موزع</option>
-                  <option value="VIP">عضو روقان VIP</option>
+                  <option value="BASE_CUSTOMER">عميل متجر</option>
+                  {allSegments.map((seg) => (
+                    <option key={seg.id} value={seg.id}>
+                      {seg.name}
+                    </option>
+                  ))}
                 </select>
 
                 <select
@@ -892,7 +902,7 @@ function CustomerDetailsView({
                       await updateAdminCustomerRoleTierApi(
                         c.id,
                         c.role,
-                        e.target.value as CustomerTier
+                        e.target.value
                       );
                       await loadDetail();
                       onMutate();
@@ -908,10 +918,12 @@ function CustomerDetailsView({
                   }}
                   className="h-9 px-2.5 rounded-xl bg-surface-container-lowest border border-surface-container-highest text-xs font-bold text-primary-container"
                 >
-                  <option value="BRONZE">BRONZE</option>
-                  <option value="SILVER">SILVER</option>
-                  <option value="GOLD">GOLD</option>
-                  <option value="VIP">VIP</option>
+                  <option value="">بدون مستوى</option>
+                  {loyaltyTiers.map((t) => (
+                    <option key={t.id} value={t.nameEn || t.nameAr}>
+                      {t.nameAr}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -2165,9 +2177,11 @@ export default function CustomersManagement({
   const [newCustomerEmail, setNewCustomerEmail] = useState("");
   const [newCustomerPhone, setNewCustomerPhone] = useState("");
   const [newCustomerRole, setNewCustomerRole] =
-    useState<CustomerRole>("WHOLESALE");
-  const [newCustomerTier, setNewCustomerTier] =
-    useState<CustomerTier>("GOLD");
+    useState<CustomerRole>("CUSTOMER");
+  const [newCustomerTier, setNewCustomerTier] = useState<CustomerTier>("");
+  const [modalLoyaltyTiers, setModalLoyaltyTiers] = useState<ApiLoyaltyTier[]>(
+    []
+  );
   const [newCustomerBalance, setNewCustomerBalance] = useState("0");
   const [newCustomerKyc, setNewCustomerKyc] = useState(true);
   const [newCustomerEnableApi, setNewCustomerEnableApi] = useState(true);
@@ -2200,6 +2214,12 @@ export default function CustomersManagement({
   const notify = useCallback((type: "success" | "error", text: string) => {
     setToast({ type, text });
     setTimeout(() => setToast(null), 4000);
+  }, []);
+
+  useEffect(() => {
+    void fetchAdminLoyaltyTiersApi()
+      .then((tiers) => setModalLoyaltyTiers(tiers))
+      .catch(() => {});
   }, []);
 
   const syncAll = useCallback(async () => {
@@ -2639,11 +2659,17 @@ export default function CustomersManagement({
                             {c.id}
                           </span>
                           <div className="mt-1 flex items-center gap-1.5">
-                            <span
-                              className={`px-2 py-0.2 rounded text-[9px] font-black ${getTierBadgeClass(c.tier)}`}
-                            >
-                              {c.tier}
-                            </span>
+                            {c.tier ? (
+                              <span
+                                className={`px-2 py-0.2 rounded text-[9px] font-black ${getTierBadgeClass(c.tier)}`}
+                              >
+                                {c.tier}
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.2 rounded text-[9px] font-bold bg-surface-container-highest text-on-surface-variant">
+                                بدون مستوى
+                              </span>
+                            )}
                             <span className="text-[10px] text-on-surface-variant">
                               {customerRoleLabels[c.role]}
                             </span>
@@ -2952,15 +2978,15 @@ export default function CustomersManagement({
                 </span>
                 <select
                   value={newCustomerTier}
-                  onChange={(e) =>
-                    setNewCustomerTier(e.target.value as CustomerTier)
-                  }
+                  onChange={(e) => setNewCustomerTier(e.target.value)}
                   className="w-full h-10 px-3 rounded-xl bg-surface-container border border-surface-container-highest text-on-surface"
                 >
-                  <option value="BRONZE">BRONZE</option>
-                  <option value="SILVER">SILVER</option>
-                  <option value="GOLD">GOLD</option>
-                  <option value="VIP">VIP</option>
+                  <option value="">بدون مستوى</option>
+                  {modalLoyaltyTiers.map((t) => (
+                    <option key={t.id} value={t.nameEn || t.nameAr}>
+                      {t.nameAr}
+                    </option>
+                  ))}
                 </select>
               </label>
 
