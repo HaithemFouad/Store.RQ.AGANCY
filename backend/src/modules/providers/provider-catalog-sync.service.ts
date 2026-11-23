@@ -6,8 +6,8 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import { Connection, Model, Types } from 'mongoose';
 import type { AuthenticatedAdminContext } from '../../common/decorators/current-admin.decorator';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -91,7 +91,57 @@ export class ProviderCatalogSyncService {
     private readonly credentialsService: CredentialsService,
     private readonly adapterRegistry: ProviderAdapterRegistry,
     private readonly auditLogsService: AuditLogsService,
+    @InjectConnection()
+    private readonly connection: Connection,
   ) {}
+
+  private async getStoreUsdToEgpRate(): Promise<number | null> {
+    try {
+      const doc = await this.connection
+        .collection('store_currency_settings')
+        .findOne<{ ratePerUsd?: { toString(): string } | string | number | null }>({
+          singletonKey: 'default',
+        });
+      if (!doc || doc.ratePerUsd === null || doc.ratePerUsd === undefined) {
+        return null;
+      }
+      const rate = Number(doc.ratePerUsd.toString());
+      return Number.isFinite(rate) && rate > 0 ? rate : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private resolveEgpAndUsdPrices(
+    costPrice: number,
+    currency: string,
+    secondaryPrices: Record<string, number> | null | undefined,
+    usdToEgpRate: number | null,
+  ): { costPriceEgp: number | null; costPriceUsd: number | null } {
+    const normCurrency = (currency || 'EGP').trim().toUpperCase();
+    let costPriceEgp: number | null =
+      typeof secondaryPrices?.EGP === 'number'
+        ? secondaryPrices.EGP
+        : normCurrency === 'EGP'
+          ? costPrice
+          : null;
+    let costPriceUsd: number | null =
+      typeof secondaryPrices?.USD === 'number'
+        ? secondaryPrices.USD
+        : normCurrency === 'USD'
+          ? costPrice
+          : null;
+
+    if (usdToEgpRate && usdToEgpRate > 0) {
+      if (costPriceEgp === null && costPriceUsd !== null) {
+        costPriceEgp = Math.round(costPriceUsd * usdToEgpRate * 10000) / 10000;
+      } else if (costPriceUsd === null && costPriceEgp !== null) {
+        costPriceUsd = Math.round((costPriceEgp / usdToEgpRate) * 10000) / 10000;
+      }
+    }
+
+    return { costPriceEgp, costPriceUsd };
+  }
 
   private async buildAdapterContext(
     provider: ServiceProviderDocument,
@@ -282,6 +332,9 @@ export class ProviderCatalogSyncService {
                 categoryName: cat.categoryName,
                 costPrice,
                 currency: item.currency || 'EGP',
+                secondaryPrices: item.secondaryPrices ?? null,
+                minQuantity: item.minQuantity ?? null,
+                maxQuantity: item.maxQuantity ?? null,
                 availability,
                 params: item.params ?? [],
                 raw:
@@ -335,6 +388,12 @@ export class ProviderCatalogSyncService {
           .exec();
       }
 
+      const activeCategoryIds = Array.from(actualCounts.keys());
+      await this.categoryModel.collection.deleteMany({
+        providerId: existing._id,
+        externalCategoryId: { $nin: activeCategoryIds },
+      });
+
       await this.releaseSyncLock(existing._id, {
         lastCatalogFetchAt: now,
         syncStatus: 'success',
@@ -387,7 +446,7 @@ export class ProviderCatalogSyncService {
       throw new NotFoundException('مزود الخدمة غير موجود.');
     }
 
-    const [categories, products, mappings] = await Promise.all([
+    const [categories, products, mappings, usdToEgpRate] = await Promise.all([
       this.categoryModel
         .find({ providerId: provider._id })
         .sort({ isDefault: 1, name: 1 })
@@ -397,6 +456,7 @@ export class ProviderCatalogSyncService {
         .sort({ categoryName: 1, name: 1 })
         .exec(),
       this.mappingModel.find({ providerId: provider._id }).exec(),
+      this.getStoreUsdToEgpRate(),
     ]);
 
     const mappingByExternalId = new Map<
@@ -428,6 +488,12 @@ export class ProviderCatalogSyncService {
       })),
       products: products.map((p) => {
         const mapping = mappingByExternalId.get(p.externalId);
+        const { costPriceEgp, costPriceUsd } = this.resolveEgpAndUsdPrices(
+          p.costPrice,
+          p.currency,
+          p.secondaryPrices,
+          usdToEgpRate,
+        );
         return {
           id: p._id.toString(),
           externalId: p.externalId,
@@ -437,6 +503,11 @@ export class ProviderCatalogSyncService {
           costPrice: p.costPrice,
           price: p.costPrice,
           currency: p.currency,
+          costPriceEgp,
+          costPriceUsd,
+          secondaryPrices: p.secondaryPrices ?? null,
+          minQuantity: p.minQuantity ?? null,
+          maxQuantity: p.maxQuantity ?? null,
           availability: p.availability,
           available: p.availability !== 'unavailable',
           params: p.params,
@@ -505,12 +576,32 @@ export class ProviderCatalogSyncService {
       );
     }
 
-    const sellPrice = calculateSellingPrice(
+    const usdToEgpRate = await this.getStoreUsdToEgpRate();
+    const { costPriceEgp } = this.resolveEgpAndUsdPrices(
       providerProduct.costPrice,
+      providerProduct.currency,
+      providerProduct.secondaryPrices,
+      usdToEgpRate,
+    );
+    const effectiveCostEgp = costPriceEgp ?? providerProduct.costPrice;
+
+    const sellPrice = calculateSellingPrice(
+      effectiveCostEgp,
       input.profitMarginPct,
     );
     const isAvailableForPurchase =
       providerProduct.availability !== 'unavailable';
+
+    const minQty =
+      typeof providerProduct.minQuantity === 'number' &&
+      providerProduct.minQuantity >= 1
+        ? providerProduct.minQuantity
+        : 1;
+    const maxQty =
+      typeof providerProduct.maxQuantity === 'number' &&
+      providerProduct.maxQuantity >= minQty
+        ? providerProduct.maxQuantity
+        : undefined;
 
     const storeProduct = await this.storeProductModel.create({
       name: input.name?.trim() || providerProduct.name,
@@ -521,10 +612,35 @@ export class ProviderCatalogSyncService {
       providerProductId: providerProduct._id,
       externalProductId: providerProduct.externalId,
       providerCategoryName: providerProduct.categoryName,
-      costPrice: providerProduct.costPrice,
+      providerLabel: provider.name,
+      openingType: 'direct_modal',
+      pricingType: 'single',
+      fulfillment: 'auto',
+      costPrice: effectiveCostEgp,
       profitMarginPct: input.profitMarginPct,
       sellPrice,
-      currency: providerProduct.currency,
+      singlePrice: { costPrice: effectiveCostEgp, sellPrice },
+      currency: 'EGP',
+      fields: [
+        {
+          id: 'fld-default-qty',
+          label: 'الكمية المطلوبة',
+          kind: 'quantity',
+          placeholder: `أدخل الكمية (الحد الأدنى ${minQty})`,
+          required: true,
+          min: minQty,
+          ...(maxQty !== undefined ? { max: maxQty } : {}),
+          order: 1,
+        },
+        {
+          id: 'fld-default-userid',
+          label: 'معرف المستخدم (User ID)',
+          kind: 'user_id',
+          placeholder: 'أدخل معرف الحساب أو الـ ID',
+          required: true,
+          order: 2,
+        },
+      ],
       availability: providerProduct.availability,
       isAvailableForPurchase,
       isActive: true,

@@ -365,10 +365,32 @@ export class CurrenciesService {
 
   async addCurrency(dto: CreateStoreCurrencyDto, meta: RequestContextMeta) {
     const code = dto.code.trim().toUpperCase();
-    const catalogueItem = SELECTABLE_CURRENCY_BY_CODE.get(code);
-    if (!catalogueItem) {
+    if (!/^[A-Z]{2,6}$/.test(code)) {
       throw new BadRequestException(
-        `رمز العملة (${code}) غير موجود في قائمة العملات المعتمدة (ISO 4217).`,
+        'رمز العملة يجب أن يتكون من 2 إلى 6 أحرف إنجليزية (مثل USD أو SYP).',
+      );
+    }
+
+    const catalogueItem = SELECTABLE_CURRENCY_BY_CODE.get(code);
+    const resolvedMeta = catalogueItem
+      ? {
+          nameAr: catalogueItem.nameAr,
+          nameEn: catalogueItem.nameEn,
+          symbol: catalogueItem.symbol,
+          countryNameAr: catalogueItem.countryNameAr,
+          defaultDecimals: catalogueItem.defaultDecimals,
+        }
+      : {
+          nameAr: dto.nameAr?.trim() || '',
+          nameEn: dto.nameEn?.trim() || code,
+          symbol: dto.symbol?.trim() || code,
+          countryNameAr: dto.countryNameAr?.trim() || '',
+          defaultDecimals: 2,
+        };
+
+    if (!resolvedMeta.nameAr || !resolvedMeta.countryNameAr || !resolvedMeta.symbol) {
+      throw new BadRequestException(
+        `يرجى إدخال اسم العملة بالعربية واسم الدولة والرمز للعملة (${code}).`,
       );
     }
 
@@ -422,11 +444,11 @@ export class CurrenciesService {
 
     const created = await this.currencyModel.create({
       code,
-      nameAr: catalogueItem.nameAr,
-      nameEn: catalogueItem.nameEn,
-      symbol: catalogueItem.symbol,
-      countryNameAr: catalogueItem.countryNameAr,
-      decimals: dto.decimals ?? catalogueItem.defaultDecimals,
+      nameAr: resolvedMeta.nameAr,
+      nameEn: resolvedMeta.nameEn,
+      symbol: resolvedMeta.symbol,
+      countryNameAr: resolvedMeta.countryNameAr,
+      decimals: dto.decimals ?? resolvedMeta.defaultDecimals,
       ratePerUsd: Types.Decimal128.fromString(rateRaw),
       isActive: wantsActive,
       order: nextOrder,

@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   addProviderProductToStoreApi,
@@ -59,6 +60,7 @@ export function ProviderCatalogModal({
   onClose,
   onToast,
 }: ProviderCatalogModalProps) {
+  const router = useRouter();
   const [catalog, setCatalog] =
     useState<CachedProviderCatalogResponse | null>(initialCatalog);
   const [loading, setLoading] = useState(!initialCatalog);
@@ -200,10 +202,59 @@ export function ProviderCatalogModal({
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
-        p.externalId.toLowerCase().includes(q)
+        p.externalId.toLowerCase().includes(q) ||
+        (p.categoryLabel ?? "").toLowerCase().includes(q)
       );
     });
   }, [catalog, selectedCategoryId, searchQuery]);
+
+  const groupedByCategory = useMemo(() => {
+    const groups = new Map<
+      string,
+      { categoryId: string; categoryLabel: string; items: CachedProviderProduct[] }
+    >();
+    for (const item of filteredProducts) {
+      const catId = item.categoryId || "__other__";
+      const catLabel = item.categoryLabel || "منتجات أخرى";
+      const existing = groups.get(catId);
+      if (existing) {
+        existing.items.push(item);
+      } else {
+        groups.set(catId, {
+          categoryId: catId,
+          categoryLabel: catLabel,
+          items: [item],
+        });
+      }
+    }
+    return Array.from(groups.values());
+  }, [filteredProducts]);
+
+  const handleOpenInProductForm = (ext: CachedProviderProduct) => {
+    if (typeof window !== "undefined") {
+      const effectiveCostEgp = ext.costPriceEgp ?? ext.costPrice;
+      sessionStorage.setItem(
+        "rokn_provider_product_prefill",
+        JSON.stringify({
+          externalId: ext.externalId,
+          name: ext.name,
+          providerId: provider.id,
+          providerName: provider.name,
+          categoryId: ext.categoryId,
+          categoryLabel: ext.categoryLabel,
+          costPrice: effectiveCostEgp,
+          costPriceEgp: ext.costPriceEgp ?? null,
+          costPriceUsd: ext.costPriceUsd ?? null,
+          currency: ext.currency,
+          minQuantity: ext.minQuantity ?? null,
+          maxQuantity: ext.maxQuantity ?? null,
+          available: ext.available,
+        })
+      );
+    }
+    onClose();
+    router.push("/admin/store/products/new?prefill=provider");
+  };
 
   const unavailableLinkedCount = useMemo(() => {
     if (!catalog) return 0;
@@ -396,7 +447,7 @@ export function ProviderCatalogModal({
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-body-sm">
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-body-sm">
                     <div>
                       <p className="text-[11px] text-secondary">اسم المنتج</p>
                       <p className="font-bold text-on-surface">
@@ -417,8 +468,30 @@ export function ProviderCatalogModal({
                     </div>
                     <div>
                       <p className="text-[11px] text-secondary">سعر التكلفة</p>
-                      <p className="font-bold text-tertiary">
-                        {addingProduct.costPrice} {addingProduct.currency}
+                      <div className="font-bold text-tertiary space-y-0.5">
+                        {addingProduct.costPriceEgp !== null &&
+                        addingProduct.costPriceEgp !== undefined ? (
+                          <p>{addingProduct.costPriceEgp} ج.م</p>
+                        ) : (
+                          <p>
+                            {addingProduct.costPrice} {addingProduct.currency}
+                          </p>
+                        )}
+                        {addingProduct.costPriceUsd !== null &&
+                          addingProduct.costPriceUsd !== undefined && (
+                            <p className="text-[11px] font-mono text-primary-container">
+                              ${addingProduct.costPriceUsd}
+                            </p>
+                          )}
+                      </div>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-secondary">الحد الأدنى للكمية</p>
+                      <p className="font-bold text-on-surface font-mono">
+                        {addingProduct.minQuantity ?? 1}
+                        {addingProduct.maxQuantity
+                          ? ` - ${addingProduct.maxQuantity}`
+                          : ""}
                       </p>
                     </div>
                   </div>
@@ -459,131 +532,215 @@ export function ProviderCatalogModal({
                       onClick={() => void handleConfirmAddToStore()}
                       className="h-10 px-5 rounded-xl bg-primary-container text-on-primary font-bold text-label-md hover:brightness-105 cursor-pointer disabled:opacity-50"
                     >
-                      {submittingAdd ? "جاري الحفظ..." : "تأكيد الإضافة للمتجر"}
+                      {submittingAdd ? "جاري الحفظ..." : "تأكيد الإضافة السريعة"}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleOpenInProductForm(addingProduct)}
+                      className="h-10 px-4 rounded-xl bg-surface-container-high text-on-surface hover:text-primary-container border border-surface-container-highest font-bold text-label-md cursor-pointer flex items-center gap-1.5"
+                    >
+                      <span className="material-symbols-outlined text-[17px]">
+                        open_in_new
+                      </span>
+                      فتح في صفحة إضافة منتج
                     </button>
                   </div>
                 </div>
               )}
 
-              {/* Products List */}
-              <div className="space-y-2">
-                {filteredProducts.map((ext) => {
-                  const isEditingThis =
-                    editingMarginId !== null &&
-                    editingMarginId === ext.mappingId;
-                  return (
-                    <div
-                      key={ext.externalId}
-                      className="p-3.5 rounded-xl bg-surface-container-low border border-surface-container-highest/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <p className="font-bold text-body-sm text-on-surface">
-                            {ext.name}
-                          </p>
-                          <span className="px-2 py-0.5 rounded bg-surface-container-high text-secondary text-[10px] font-bold">
-                            {ext.categoryLabel}
-                          </span>
-                          <AvailabilityBadge availability={ext.availability} />
-                          {ext.addedToStore && (
-                            <span className="px-2 py-0.5 rounded-full bg-primary-container/15 text-primary-container text-[10px] font-bold">
-                              مضاف للمتجر
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-secondary">
-                          التكلفة:{" "}
-                          <strong className="text-tertiary">
-                            {ext.costPrice} {ext.currency}
-                          </strong>{" "}
-                          • ID: <span className="font-mono">{ext.externalId}</span>
-                          {ext.addedToStore && ext.profitMarginPct !== null && (
-                            <>
-                              {" "}
-                              • ربح:{" "}
-                              <strong className="text-on-surface">
-                                {ext.profitMarginPct}%
-                              </strong>{" "}
-                              • سعر البيع:{" "}
-                              <strong className="text-primary-container">
-                                {ext.calculatedSellPrice} {ext.currency}
-                              </strong>
-                            </>
-                          )}
-                        </p>
+              {/* Products Grouped by Provider Sections/Categories */}
+              <div className="space-y-5">
+                {groupedByCategory.map((group) => (
+                  <div key={group.categoryId} className="space-y-2.5">
+                    <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-surface-container-high/70 border border-surface-container-highest/60">
+                      <div className="flex items-center gap-2">
+                        <span className="material-symbols-outlined text-[18px] text-primary-container">
+                          folder_open
+                        </span>
+                        <h4 className="font-bold text-body-sm text-on-surface">
+                          قسم: {group.categoryLabel}
+                        </h4>
                       </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        {ext.addedToStore && ext.mappingId ? (
-                          isEditingThis ? (
-                            <div className="flex items-center gap-1.5">
-                              <input
-                                type="number"
-                                min={0}
-                                max={1000}
-                                step="0.5"
-                                dir="ltr"
-                                value={editMarginValue}
-                                onChange={(e) =>
-                                  setEditMarginValue(e.target.value)
-                                }
-                                className="w-20 h-9 px-2 rounded-lg bg-surface-container text-on-surface border border-surface-container-highest font-mono text-xs"
-                              />
-                              <button
-                                type="button"
-                                disabled={savingMarginId === ext.mappingId}
-                                onClick={() => void handleSaveMarginUpdate(ext)}
-                                className="h-9 px-3 rounded-lg bg-tertiary text-on-tertiary font-bold text-[12px] cursor-pointer disabled:opacity-50"
-                              >
-                                {savingMarginId === ext.mappingId
-                                  ? "..."
-                                  : "حفظ"}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingMarginId(null)}
-                                className="h-9 px-2.5 rounded-lg bg-surface-container-high text-secondary font-bold text-[12px] cursor-pointer"
-                              >
-                                إلغاء
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingMarginId(ext.mappingId);
-                                setEditMarginValue(
-                                  String(ext.profitMarginPct ?? 0)
-                                );
-                              }}
-                              className="h-9 px-3 rounded-xl bg-surface-container-high text-on-surface hover:text-primary-container font-bold text-[12px] cursor-pointer flex items-center gap-1"
-                            >
-                              <span className="material-symbols-outlined text-[15px]">
-                                percent
-                              </span>
-                              تعديل الربح
-                            </button>
-                          )
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAddingProduct(ext);
-                              setMarginInput("20");
-                              setError(null);
-                            }}
-                            className="h-9 px-3.5 rounded-xl bg-primary-container text-on-primary font-bold text-[12px] hover:brightness-105 cursor-pointer flex items-center gap-1"
-                          >
-                            <span className="material-symbols-outlined text-[16px]">
-                              add
-                            </span>
-                            إضافة للمتجر
-                          </button>
-                        )}
-                      </div>
+                      <span className="px-2.5 py-0.5 rounded-full bg-surface-container text-secondary text-[11px] font-bold">
+                        {group.items.length} منتج
+                      </span>
                     </div>
-                  );
-                })}
+
+                    <div className="space-y-2">
+                      {group.items.map((ext) => {
+                        const isEditingThis =
+                          editingMarginId !== null &&
+                          editingMarginId === ext.mappingId;
+                        return (
+                          <div
+                            key={ext.externalId}
+                            className="p-3.5 rounded-xl bg-surface-container-low border border-surface-container-highest/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="font-bold text-body-sm text-on-surface">
+                                  {ext.name}
+                                </p>
+                                <span className="px-2 py-0.5 rounded bg-surface-container-high text-secondary text-[10px] font-bold">
+                                  {ext.categoryLabel}
+                                </span>
+                                <AvailabilityBadge availability={ext.availability} />
+                                {ext.addedToStore && (
+                                  <span className="px-2 py-0.5 rounded-full bg-primary-container/15 text-primary-container text-[10px] font-bold">
+                                    مضاف للمتجر
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-secondary">
+                                <span>
+                                  التكلفة:{" "}
+                                  {ext.costPriceEgp !== null &&
+                                  ext.costPriceEgp !== undefined ? (
+                                    <strong className="text-tertiary">
+                                      {ext.costPriceEgp} ج.م
+                                    </strong>
+                                  ) : (
+                                    <strong className="text-tertiary">
+                                      {ext.costPrice} {ext.currency}
+                                    </strong>
+                                  )}
+                                  {ext.costPriceUsd !== null &&
+                                    ext.costPriceUsd !== undefined && (
+                                      <strong className="text-primary-container font-mono mr-1.5">
+                                        (${ext.costPriceUsd})
+                                      </strong>
+                                    )}
+                                </span>
+                                <span>
+                                  • الحد الأدنى:{" "}
+                                  <strong className="text-on-surface font-mono">
+                                    {ext.minQuantity ?? 1}
+                                  </strong>
+                                  {ext.maxQuantity ? (
+                                    <>
+                                      {" "}
+                                      (الأقصى:{" "}
+                                      <strong className="text-on-surface font-mono">
+                                        {ext.maxQuantity}
+                                      </strong>
+                                      )
+                                    </>
+                                  ) : null}
+                                </span>
+                                <span>
+                                  • ID:{" "}
+                                  <span className="font-mono">
+                                    {ext.externalId}
+                                  </span>
+                                </span>
+                                {ext.addedToStore &&
+                                  ext.profitMarginPct !== null && (
+                                    <span>
+                                      • ربح:{" "}
+                                      <strong className="text-on-surface">
+                                        {ext.profitMarginPct}%
+                                      </strong>{" "}
+                                      • سعر البيع:{" "}
+                                      <strong className="text-primary-container">
+                                        {ext.calculatedSellPrice} {ext.currency}
+                                      </strong>
+                                    </span>
+                                  )}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              {ext.addedToStore && ext.mappingId ? (
+                                isEditingThis ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={1000}
+                                      step="0.5"
+                                      dir="ltr"
+                                      value={editMarginValue}
+                                      onChange={(e) =>
+                                        setEditMarginValue(e.target.value)
+                                      }
+                                      className="w-20 h-9 px-2 rounded-lg bg-surface-container text-on-surface border border-surface-container-highest font-mono text-xs"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        savingMarginId === ext.mappingId
+                                      }
+                                      onClick={() =>
+                                        void handleSaveMarginUpdate(ext)
+                                      }
+                                      className="h-9 px-3 rounded-lg bg-tertiary text-on-tertiary font-bold text-[12px] cursor-pointer disabled:opacity-50"
+                                    >
+                                      {savingMarginId === ext.mappingId
+                                        ? "..."
+                                        : "حفظ"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingMarginId(null)}
+                                      className="h-9 px-2.5 rounded-lg bg-surface-container-high text-secondary font-bold text-[12px] cursor-pointer"
+                                    >
+                                      إلغاء
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingMarginId(ext.mappingId);
+                                      setEditMarginValue(
+                                        String(ext.profitMarginPct ?? 0)
+                                      );
+                                    }}
+                                    className="h-9 px-3 rounded-xl bg-surface-container-high text-on-surface hover:text-primary-container font-bold text-[12px] cursor-pointer flex items-center gap-1"
+                                  >
+                                    <span className="material-symbols-outlined text-[15px]">
+                                      percent
+                                    </span>
+                                    تعديل الربح
+                                  </button>
+                                )
+                              ) : (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenInProductForm(ext)}
+                                    title="فتح في صفحة إضافة منتج بكامل البيانات"
+                                    className="h-9 px-3 rounded-xl bg-surface-container-high text-on-surface hover:text-primary-container border border-surface-container-highest font-bold text-[12px] cursor-pointer flex items-center gap-1"
+                                  >
+                                    <span className="material-symbols-outlined text-[15px]">
+                                      edit_note
+                                    </span>
+                                    إضافة وتعديل
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setAddingProduct(ext);
+                                      setMarginInput("20");
+                                      setError(null);
+                                    }}
+                                    className="h-9 px-3.5 rounded-xl bg-primary-container text-on-primary font-bold text-[12px] hover:brightness-105 cursor-pointer flex items-center gap-1"
+                                  >
+                                    <span className="material-symbols-outlined text-[16px]">
+                                      add
+                                    </span>
+                                    إضافة للمتجر
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
               </div>
             </>
           )}

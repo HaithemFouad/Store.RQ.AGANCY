@@ -291,3 +291,130 @@ export async function searchPublicProductsApi(params: {
     items: Array.isArray(data.items) ? data.items : [],
   };
 }
+
+export interface PublicStoreCurrencyInfo {
+  code: string;
+  nameAr: string;
+  symbol: string;
+  decimals: number;
+  ratePerUsd: string | null;
+}
+
+export interface PublicDisplayCurrencyItem {
+  code: string;
+  nameAr: string;
+  symbol: string;
+  decimals: number;
+  ratePerUsd: string;
+}
+
+export interface PublicStoreCurrenciesResponse {
+  storeCurrency: PublicStoreCurrencyInfo;
+  currencies: PublicDisplayCurrencyItem[];
+}
+
+export interface CustomerCurrencyPreferenceResponse {
+  baseCurrency: string;
+  secondaryCurrency: string | null;
+  secondaryCurrencyDetails: PublicDisplayCurrencyItem | null;
+}
+
+function getClientCsrfToken(): string | undefined {
+  if (typeof document === "undefined") return undefined;
+  const match = document.cookie.match(
+    /(?:^|;\s*)(?:rq_customer_csrf|rq_admin_csrf)=([^;]+)/
+  );
+  return match ? decodeURIComponent(match[1]) : undefined;
+}
+
+export async function fetchPublicStoreCurrenciesApi(
+  signal?: AbortSignal
+): Promise<PublicStoreCurrenciesResponse> {
+  const response = await fetch(`${API_BASE_URL}/store/currencies`, {
+    method: "GET",
+    cache: "no-store",
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error("تعذر تحميل أسعار العملات في الوقت الحالي.");
+  }
+
+  const data = (await response.json()) as PublicStoreCurrenciesResponse;
+  return {
+    storeCurrency: data.storeCurrency ?? {
+      code: "EGP",
+      nameAr: "جنيه مصري",
+      symbol: "ج.م",
+      decimals: 2,
+      ratePerUsd: null,
+    },
+    currencies: Array.isArray(data.currencies) ? data.currencies : [],
+  };
+}
+
+export async function fetchCustomerCurrencyPreferenceApi(
+  signal?: AbortSignal
+): Promise<CustomerCurrencyPreferenceResponse | null> {
+  const response = await fetch(`${API_BASE_URL}/auth/preferences`, {
+    method: "GET",
+    credentials: "include",
+    cache: "no-store",
+    signal,
+  });
+
+  if (response.status === 401) {
+    return null;
+  }
+
+  if (!response.ok) {
+    throw new Error("تعذر جلب تفضيلات العملة الإضافية.");
+  }
+
+  return (await response.json()) as CustomerCurrencyPreferenceResponse;
+}
+
+export async function updateCustomerCurrencyPreferenceApi(
+  secondaryCurrency: string | null
+): Promise<CustomerCurrencyPreferenceResponse> {
+  const csrfToken = getClientCsrfToken();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (csrfToken) {
+    headers["x-csrf-token"] = csrfToken;
+  }
+
+  const response = await fetch(`${API_BASE_URL}/auth/preferences`, {
+    method: "PATCH",
+    credentials: "include",
+    cache: "no-store",
+    headers,
+    body: JSON.stringify({ secondaryCurrency }),
+  });
+
+  const payload = await response.json().catch(() => ({}));
+
+  if (response.status === 401) {
+    throw new Error("يرجى تسجيل الدخول لتغيير العملة الإضافية.");
+  }
+
+  if (response.status === 429) {
+    throw new Error(
+      "تم تجاوز الحد المسموح لتغيير العملة؛ يرجى الانتظار قليلاً ثم المحاولة مرة أخرى."
+    );
+  }
+
+  if (!response.ok) {
+    const rawMsg = (payload as { message?: string | string[] })?.message;
+    const message = Array.isArray(rawMsg)
+      ? rawMsg[0]
+      : typeof rawMsg === "string"
+        ? rawMsg
+        : "تعذر تحديث العملة الإضافية؛ قد تكون العملة غير متاحة حالياً.";
+    throw new Error(message);
+  }
+
+  return payload as CustomerCurrencyPreferenceResponse;
+}
+

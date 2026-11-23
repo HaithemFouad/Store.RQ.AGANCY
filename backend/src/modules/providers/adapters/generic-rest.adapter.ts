@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { ProviderAdapterType } from '../schemas/service-provider.schema';
+import { normalizeRawProviderCatalogItem } from './catalog-item.helper';
 import {
   type IProviderAdapter,
   ProviderAdapterError,
@@ -145,24 +146,27 @@ export class ConfigurableRestAdapter implements IProviderAdapter {
         );
       }
       const raw = (await res.json()) as unknown;
-      const list = Array.isArray(raw)
-        ? raw
-        : ((raw as Record<string, unknown>)?.products ??
-          (raw as Record<string, unknown>)?.data ??
-          []);
+      let list: unknown = [];
+      if (Array.isArray(raw)) {
+        list = raw;
+      } else if (raw && typeof raw === 'object') {
+        const obj = raw as Record<string, unknown>;
+        const nested =
+          obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)
+            ? (obj.data as Record<string, unknown>)
+            : null;
+        list =
+          obj.products ??
+          obj.services ??
+          obj.items ??
+          (Array.isArray(obj.data) ? obj.data : undefined) ??
+          nested?.products ??
+          nested?.services ??
+          nested?.items ??
+          [];
+      }
       if (!Array.isArray(list)) return [];
-      return list.map((item) => {
-        const obj = (item || {}) as Record<string, unknown>;
-        return {
-          externalId: String(obj.id ?? obj.product_id ?? ''),
-          name: String(obj.name ?? obj.title ?? ''),
-          price:
-            obj.price !== undefined && !Number.isNaN(Number(obj.price))
-              ? Number(obj.price)
-              : undefined,
-          raw: obj,
-        };
-      });
+      return list.map((item) => normalizeRawProviderCatalogItem(item));
     } finally {
       clearTimeout(timer);
     }

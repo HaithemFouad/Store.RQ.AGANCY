@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { createHmac, randomUUID, timingSafeEqual } from 'crypto';
+import { normalizeRawProviderCatalogItem } from './catalog-item.helper';
 import {
   type IProviderAdapter,
   type NormalizedProviderOrderStatus,
@@ -292,51 +293,7 @@ export class BrandOneCardAdapter implements IProviderAdapter {
 
     if (!Array.isArray(container)) return [];
 
-    return container.map((item) => {
-      const obj = (item || {}) as Record<string, unknown>;
-      let availability: 'available' | 'unavailable' | 'unknown' = 'unknown';
-      if (obj.available !== undefined) {
-        availability = obj.available ? 'available' : 'unavailable';
-      } else if (obj.in_stock !== undefined) {
-        availability = obj.in_stock ? 'available' : 'unavailable';
-      } else if (obj.status !== undefined) {
-        const s = String(obj.status).trim().toLowerCase();
-        if (
-          ['inactive', 'unavailable', 'disabled', 'out_of_stock'].includes(s)
-        ) {
-          availability = 'unavailable';
-        } else if (
-          ['active', 'available', 'enabled', 'in_stock'].includes(s)
-        ) {
-          availability = 'available';
-        }
-      }
-
-      return {
-        externalId: String(obj.id ?? obj.product_id ?? ''),
-        name: String(obj.name ?? obj.title ?? ''),
-        categoryId:
-          obj.category_id !== undefined ? String(obj.category_id) : undefined,
-        categoryLabel:
-          typeof obj.category_name === 'string'
-            ? obj.category_name
-            : typeof obj.category === 'string'
-              ? obj.category
-              : undefined,
-        price:
-          obj.price !== undefined && !Number.isNaN(Number(obj.price))
-            ? Number(obj.price)
-            : undefined,
-        currency:
-          typeof obj.currency === 'string' ? obj.currency : undefined,
-        available: availability !== 'unavailable',
-        availability,
-        params: Array.isArray(obj.params)
-          ? obj.params.map((p) => String(p))
-          : undefined,
-        raw: obj,
-      };
-    });
+    return container.map((item) => normalizeRawProviderCatalogItem(item));
   }
 
   private extractPaginationMeta(raw: unknown): {

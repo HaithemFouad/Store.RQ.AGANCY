@@ -111,6 +111,26 @@ const DEFAULT_SERVERS: ProductServer[] = [
   },
 ];
 
+const DEFAULT_NEW_PRODUCT_FIELDS: ProductField[] = [
+  {
+    id: "fld-default-qty",
+    label: "الكمية المطلوبة",
+    kind: "quantity",
+    placeholder: "أدخل الكمية (الحد الأدنى 1)",
+    required: true,
+    min: 1,
+    order: 1,
+  },
+  {
+    id: "fld-default-userid",
+    label: "معرف المستخدم (User ID)",
+    kind: "user_id",
+    placeholder: "أدخل معرف الحساب أو الـ ID",
+    required: true,
+    order: 2,
+  },
+];
+
 export function ProductForm({
   mode,
   defaultSectionId,
@@ -212,7 +232,8 @@ export function ProductForm({
     initialProduct ? initialProduct.fields.length > 0 : true
   );
   const [fields, setFields] = useState<ProductField[]>(
-    initialProduct?.fields ?? []
+    initialProduct?.fields ??
+      (mode === "create" ? DEFAULT_NEW_PRODUCT_FIELDS : [])
   );
 
   useEffect(() => {
@@ -225,28 +246,72 @@ export function ProductForm({
 
     Promise.resolve().then(() => {
       try {
-        const data = JSON.parse(raw) as ProviderExternalProduct & {
-          providerName?: string;
-        };
-        setName(data.name);
-        setSelectedSectionId(data.suggestedSectionId ?? "");
+        const data = JSON.parse(raw) as ProviderExternalProduct;
+        setName(data.name || "");
+        if (data.suggestedSectionId) {
+          setSelectedSectionId(data.suggestedSectionId);
+        }
         setExecutionMode("auto");
+        if (data.providerId) setSelectedProviderId(data.providerId);
         if (data.providerName) setSelectedProvider(data.providerName);
-        setExternalProviderId(data.externalId);
-        setOpeningType(data.isMultiServer ? "server_first" : "packages_page");
-        setPricingType("packages");
-        const baseCost = data.costPrice ?? data.price ?? 0;
+        setExternalProviderId(data.externalId || "");
+
+        const hasPackages = Boolean(data.packages && data.packages.length > 0);
+        setOpeningType(
+          data.isMultiServer
+            ? "server_first"
+            : hasPackages
+              ? "packages_page"
+              : "direct_modal"
+        );
+        setPricingType(hasPackages ? "packages" : "single");
+
+        const baseCost = data.costPriceEgp ?? data.costPrice ?? data.price ?? 0;
+        const suggestedSell =
+          baseCost > 0 ? Math.ceil(baseCost * 1.15 * 100) / 100 : 0;
         setSinglePrice({
           costPrice: baseCost,
-          sellPrice: Math.ceil(baseCost * 1.15),
+          sellPrice: suggestedSell,
         });
+
+        const minQty =
+          typeof data.minQuantity === "number" && data.minQuantity >= 1
+            ? data.minQuantity
+            : 1;
+        const maxQty =
+          typeof data.maxQuantity === "number" && data.maxQuantity >= minQty
+            ? data.maxQuantity
+            : undefined;
+
+        setNeedsCustomerFields(true);
+        setFields([
+          {
+            id: "fld-default-qty",
+            label: "الكمية المطلوبة",
+            kind: "quantity",
+            placeholder: `أدخل الكمية (الحد الأدنى ${minQty})`,
+            required: true,
+            min: minQty,
+            ...(maxQty !== undefined ? { max: maxQty } : {}),
+            order: 1,
+          },
+          {
+            id: "fld-default-userid",
+            label: "معرف المستخدم (User ID)",
+            kind: "user_id",
+            placeholder: "أدخل معرف الحساب أو الـ ID",
+            required: true,
+            order: 2,
+          },
+        ]);
+
         if (data.packages && data.packages.length > 0) {
           const mappedPkgs: ProductPackage[] = data.packages.map((p, idx) => ({
             id: `pkg-imp-${idx + 1}`,
             name: p.name,
             amount: p.amount,
             costPrice: p.costPrice,
-            sellPrice: Math.ceil(p.costPrice * 1.15),
+            sellPrice: Math.ceil(p.costPrice * 1.15 * 100) / 100,
             fulfillment: "auto",
             isActive: true,
             order: idx + 1,
@@ -264,8 +329,13 @@ export function ProductForm({
             setActiveServerId("srv-p1-imp");
           }
         }
+
+        const usdNote =
+          data.costPriceUsd !== null && data.costPriceUsd !== undefined
+            ? ` ($${data.costPriceUsd})`
+            : "";
         setImportedBanner(
-          `تم استيراد بيانات "${data.name}" من المزود (${data.providerName ?? "API"}) بتكلفة تبدأ من ${data.costPrice} ج.م. عدّل سعر البيع المناسب وحدد ما إذا كان متعدد السيرفرات قبل الحفظ.`
+          `تم استيراد بيانات "${data.name}" من المزود (${data.providerName ?? "API"}) بتكلفة أساسية ${baseCost} ج.م${usdNote} وحد أدنى للكمية ${minQty}. عدّل سعر البيع المناسب قبل الحفظ.`
         );
         sessionStorage.removeItem("rokn_provider_product_prefill");
       } catch {
@@ -368,8 +438,6 @@ export function ProductForm({
         setServers(DEFAULT_SERVERS);
         setActiveServerId(DEFAULT_SERVERS[0].id);
       }
-    } else if (nextType === "custom" && mode === "create") {
-      setFields([]);
     }
     markDirty();
   };

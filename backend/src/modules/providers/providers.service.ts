@@ -27,15 +27,31 @@ import type {
   UpsertProviderMappingDto,
 } from './dto/provider.dto';
 import {
+  ProductChangeHistory,
+  type ProductChangeHistoryDocument,
+} from './schemas/product-change-history.schema';
+import {
   ProductProviderMapping,
   ProductProviderMappingDocument,
 } from './schemas/product-provider-mapping.schema';
+import {
+  ProviderCategory,
+  type ProviderCategoryDocument,
+} from './schemas/provider-category.schema';
+import {
+  ProviderProduct,
+  type ProviderProductDocument,
+} from './schemas/provider-product.schema';
 import {
   type ProviderSyncStats,
   type ProviderSyncStatus,
   ServiceProvider,
   ServiceProviderDocument,
 } from './schemas/service-provider.schema';
+import {
+  StoreProduct,
+  type StoreProductDocument,
+} from './schemas/store-product.schema';
 
 export interface SafeProviderResponse {
   id: string;
@@ -81,6 +97,14 @@ export class ProvidersService {
     private readonly providerModel: Model<ServiceProviderDocument>,
     @InjectModel(ProductProviderMapping.name)
     private readonly mappingModel: Model<ProductProviderMappingDocument>,
+    @InjectModel(ProviderProduct.name)
+    private readonly providerProductModel: Model<ProviderProductDocument>,
+    @InjectModel(ProviderCategory.name)
+    private readonly categoryModel: Model<ProviderCategoryDocument>,
+    @InjectModel(ProductChangeHistory.name)
+    private readonly changeHistoryModel: Model<ProductChangeHistoryDocument>,
+    @InjectModel(StoreProduct.name)
+    private readonly storeProductModel: Model<StoreProductDocument>,
     private readonly credentialsService: CredentialsService,
     private readonly adapterRegistry: ProviderAdapterRegistry,
     private readonly auditLogsService: AuditLogsService,
@@ -603,7 +627,11 @@ export class ProvidersService {
     id: string,
     admin: AuthenticatedAdminContext,
     meta: RequestMeta,
-  ): Promise<{ deleted: boolean }> {
+  ): Promise<{
+    deleted: boolean;
+    deletedProductsCount: number;
+    deletedCategoriesCount: number;
+  }> {
     if (!Types.ObjectId.isValid(id)) {
       throw new NotFoundException('مزود الخدمة غير موجود.');
     }
@@ -612,11 +640,28 @@ export class ProvidersService {
       throw new NotFoundException('مزود الخدمة غير موجود.');
     }
 
-    await Promise.all([
+    const [, , , deletedProductsRes, deletedCategoriesRes] = await Promise.all([
       this.providerModel.deleteOne({ _id: provider._id }).exec(),
       this.credentialsService.deleteCredentialsByProviderId(provider._id),
       this.mappingModel.deleteMany({ providerId: provider._id }).exec(),
+      this.providerProductModel.deleteMany({ providerId: provider._id }).exec(),
+      this.categoryModel.deleteMany({ providerId: provider._id }).exec(),
+      this.changeHistoryModel.deleteMany({ providerId: provider._id }).exec(),
+      this.storeProductModel
+        .updateMany(
+          { providerId: provider._id },
+          {
+            $set: {
+              providerId: null,
+              providerProductId: null,
+            },
+          },
+        )
+        .exec(),
     ]);
+
+    const deletedProductsCount = deletedProductsRes.deletedCount ?? 0;
+    const deletedCategoriesCount = deletedCategoriesRes.deletedCount ?? 0;
 
     await this.auditLogsService.record({
       actorId: admin.id,
@@ -624,11 +669,15 @@ export class ProvidersService {
       module: 'مزودو الخدمات',
       action: 'حذف مزود خدمة',
       entityId: provider._id.toString(),
-      summary: `تم حذف المزود (${provider.name} - ${provider.code}) وبيانات اعتماده وروابطه.`,
+      summary: `تم حذف المزود (${provider.name} - ${provider.code}) وبيانات اعتماده وروابطه، وحذف ${deletedProductsCount} منتج و${deletedCategoriesCount} تصنيف مجلوب من قاعدة البيانات.`,
       result: 'success',
       ...meta,
     });
 
-    return { deleted: true };
+    return {
+      deleted: true,
+      deletedProductsCount,
+      deletedCategoriesCount,
+    };
   }
 }

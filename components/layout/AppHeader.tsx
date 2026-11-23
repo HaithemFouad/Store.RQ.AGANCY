@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
+import { CurrencySelectorPill } from "@/components/layout/CurrencySelectorPill";
 import { STORE_CONFIG } from "@/lib/config";
 import type { DemoUser } from "@/types/store";
 
@@ -70,6 +71,8 @@ export function AppHeader({
             </span>
             <span className="font-label-md text-label-md">AR</span>
           </button>
+
+          <CurrencySelectorPill isLoggedIn={Boolean(user)} />
 
           {user ? (
             onUserClick ? (

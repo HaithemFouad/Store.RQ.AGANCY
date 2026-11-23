@@ -131,8 +131,13 @@ function AddCurrencyDrawer({
   onClose,
   onAdded,
 }: AddCurrencyDrawerProps) {
+  const [entryMode, setEntryMode] = useState<"catalogue" | "custom">("catalogue");
   const [search, setSearch] = useState("");
   const [selectedCode, setSelectedCode] = useState<string>("");
+  const [customCode, setCustomCode] = useState("");
+  const [customNameAr, setCustomNameAr] = useState("");
+  const [customCountryAr, setCustomCountryAr] = useState("");
+  const [customSymbol, setCustomSymbol] = useState("");
   const [ratePerUsd, setRatePerUsd] = useState("");
   const [decimals, setDecimals] = useState<number>(2);
   const [isActive, setIsActive] = useState(true);
@@ -175,6 +180,55 @@ function AddCurrencyDrawer({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    if (entryMode === "custom") {
+      const code = customCode.trim().toUpperCase();
+      if (!/^[A-Z]{2,6}$/.test(code)) {
+        setError("يرجى إدخال رمز عملة صحيح (2 إلى 6 أحرف إنجليزية مثل SYP أو IQD).");
+        return;
+      }
+      if (code === storeCurrency.code) {
+        setError(`العملة (${code}) هي عملة المتجر الأساسية بالفعل.`);
+        return;
+      }
+      if (existingCodes.has(code)) {
+        setError(`العملة (${code}) مضافة بالفعل.`);
+        return;
+      }
+      if (!customNameAr.trim() || !customCountryAr.trim() || !customSymbol.trim()) {
+        setError("يرجى إدخال اسم العملة والدولة والرمز.");
+        return;
+      }
+      const effectiveRate = code === "USD" ? "1" : ratePerUsd.trim();
+      if (!parsePositiveDecimalBigInt(effectiveRate)) {
+        setError("يرجى إدخال سعر صرف صحيح أكبر من الصفر.");
+        return;
+      }
+
+      setSaving(true);
+      try {
+        await createAdminCurrencyApi({
+          code,
+          nameAr: customNameAr.trim(),
+          countryNameAr: customCountryAr.trim(),
+          symbol: customSymbol.trim(),
+          ratePerUsd: effectiveRate,
+          decimals,
+          isActive,
+        });
+        await onAdded();
+        onClose();
+      } catch (err) {
+        setError(
+          err instanceof AdminCurrenciesApiError
+            ? err.message
+            : "حدث خطأ أثناء إضافة العملة."
+        );
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
 
     if (!selectedItem) {
       setError("يرجى اختيار عملة من قائمة العملات المعتمدة.");
@@ -249,7 +303,142 @@ function AddCurrencyDrawer({
             </div>
           )}
 
-          {/* Searchable ISO Catalogue Picker */}
+          {/* Mode Switcher: Preset ISO vs Custom Country Currency */}
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-surface-container border border-surface-container-highest/60">
+            <button
+              type="button"
+              onClick={() => {
+                setEntryMode("catalogue");
+                setError(null);
+              }}
+              className={`h-9 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                entryMode === "catalogue"
+                  ? "bg-primary-container text-on-primary"
+                  : "text-secondary hover:text-on-surface"
+              }`}
+            >
+              من القائمة المعتمدة (دولار / ليرة سورية...)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEntryMode("custom");
+                setError(null);
+              }}
+              className={`h-9 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                entryMode === "custom"
+                  ? "bg-primary-container text-on-primary"
+                  : "text-secondary hover:text-on-surface"
+              }`}
+            >
+              عملة دولة أخرى (مخصصة)
+            </button>
+          </div>
+
+          {entryMode === "custom" ? (
+            <div className="p-4 rounded-2xl bg-surface-container border border-primary-container/30 space-y-3.5">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-label-sm font-bold text-on-surface mb-1">
+                    الدولة <span className="text-error">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={customCountryAr}
+                    onChange={(e) => setCustomCountryAr(e.target.value)}
+                    placeholder="مثال: سوريا، الصين، اليمن..."
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-on-surface border border-surface-container-highest text-body-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-label-sm font-bold text-on-surface mb-1">
+                    اسم العملة بالعربية <span className="text-error">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={customNameAr}
+                    onChange={(e) => setCustomNameAr(e.target.value)}
+                    placeholder="مثال: ليرة سورية"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-on-surface border border-surface-container-highest text-body-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-label-sm font-bold text-on-surface mb-1">
+                    رمز ISO <span className="text-error">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    maxLength={6}
+                    value={customCode}
+                    onChange={(e) => setCustomCode(e.target.value.toUpperCase())}
+                    placeholder="SYP"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-on-surface border border-surface-container-highest font-mono text-body-sm uppercase"
+                  />
+                </div>
+                <div>
+                  <label className="block text-label-sm font-bold text-on-surface mb-1">
+                    الرمز الظاهر <span className="text-error">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={customSymbol}
+                    onChange={(e) => setCustomSymbol(e.target.value)}
+                    placeholder="مثال: ل.س أو $"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-on-surface border border-surface-container-highest text-body-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-label-sm font-bold text-on-surface mb-1">
+                    1 USD = كم {customCode || "عملة"}؟{" "}
+                    <span className="text-error">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    inputMode="decimal"
+                    value={ratePerUsd}
+                    onChange={(e) => setRatePerUsd(e.target.value)}
+                    placeholder="مثال: 13000"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-on-surface border border-surface-container-highest font-mono text-body-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-label-sm font-bold text-on-surface mb-1">
+                    الخانات العشرية
+                  </label>
+                  <select
+                    value={decimals}
+                    onChange={(e) => setDecimals(Number(e.target.value))}
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-on-surface border border-surface-container-highest text-body-sm"
+                  >
+                    <option value={0}>0</option>
+                    <option value={2}>2</option>
+                    <option value={3}>3</option>
+                    <option value={4}>4</option>
+                  </select>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-body-sm text-on-surface cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={isActive}
+                  onChange={(e) => setIsActive(e.target.checked)}
+                  className="rounded border-outline"
+                />
+                <span>تفعيل العملة فور إضافتها</span>
+              </label>
+            </div>
+          ) : (
+            <>
+              {/* Searchable ISO Catalogue Picker */}
           <div className="space-y-2">
             <label className="block text-label-md font-bold text-on-surface">
               اختر العملة أو الدولة <span className="text-error">*</span>
@@ -429,6 +618,8 @@ function AddCurrencyDrawer({
                 </button>
               </div>
             </div>
+          )}
+            </>
           )}
 
           <div className="pt-3 border-t border-surface-container-highest/60 flex items-center justify-end gap-2">

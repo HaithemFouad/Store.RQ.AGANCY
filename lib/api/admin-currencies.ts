@@ -107,6 +107,10 @@ export async function updateAdminStoreCurrencyRateApi(input: {
 
 export async function createAdminCurrencyApi(input: {
   code: string;
+  nameAr?: string;
+  nameEn?: string;
+  symbol?: string;
+  countryNameAr?: string;
   ratePerUsd?: string;
   decimals?: number;
   isActive?: boolean;

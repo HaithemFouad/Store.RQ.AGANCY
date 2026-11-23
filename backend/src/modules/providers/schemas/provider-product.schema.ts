@@ -35,6 +35,15 @@ export class ProviderProduct {
   @Prop({ type: String, default: 'EGP', trim: true })
   currency!: string;
 
+  @Prop({ type: Object, default: null })
+  secondaryPrices!: Record<string, number> | null;
+
+  @Prop({ type: Number, default: null })
+  minQuantity!: number | null;
+
+  @Prop({ type: Number, default: null })
+  maxQuantity!: number | null;
+
   @Prop({
     type: String,
     enum: ['available', 'unavailable', 'unknown'],

@@ -38,6 +38,34 @@ export class CreateStoreCurrencyDto {
 
   @IsOptional()
   @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  nameAr?: string;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  nameEn?: string;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  symbol?: string;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  countryNameAr?: string;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
     value !== undefined && value !== null ? String(value).trim() : value,
   )
   @IsString()

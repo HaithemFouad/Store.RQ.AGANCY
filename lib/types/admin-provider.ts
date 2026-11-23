@@ -134,12 +134,18 @@ export interface ProviderExternalPackage {
 export interface ProviderExternalProduct {
   externalId: string;
   name: string;
+  providerId?: string;
+  providerName?: string;
   categoryLabel?: string;
   categoryId?: string;
   suggestedSectionId?: string;
   costPrice?: number;
+  costPriceEgp?: number | null;
+  costPriceUsd?: number | null;
   price?: number;
   currency?: string;
+  minQuantity?: number | null;
+  maxQuantity?: number | null;
   available?: boolean;
   isMultiServer?: boolean;
   packages?: ProviderExternalPackage[];
@@ -165,6 +171,11 @@ export interface CachedProviderProduct {
   costPrice: number;
   price: number;
   currency: string;
+  costPriceEgp?: number | null;
+  costPriceUsd?: number | null;
+  secondaryPrices?: Record<string, number> | null;
+  minQuantity?: number | null;
+  maxQuantity?: number | null;
   availability: ProviderProductAvailability;
   available: boolean;
   params?: string[];

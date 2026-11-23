@@ -41,6 +41,9 @@ export interface ProviderCatalogProduct {
   categoryLabel?: string;
   price?: number;
   currency?: string;
+  secondaryPrices?: Record<string, number>;
+  minQuantity?: number | null;
+  maxQuantity?: number | null;
   available?: boolean;
   availability?: 'available' | 'unavailable' | 'unknown';
   params?: string[];
