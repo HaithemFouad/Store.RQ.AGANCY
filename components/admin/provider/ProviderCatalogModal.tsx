@@ -477,22 +477,13 @@ export function ProviderCatalogModal({
                     </div>
                     <div>
                       <p className="text-[11px] text-secondary">سعر التكلفة</p>
-                      <div className="font-bold text-tertiary space-y-0.5">
-                        {addingProduct.costPriceEgp !== null &&
-                        addingProduct.costPriceEgp !== undefined ? (
-                          <p>{addingProduct.costPriceEgp} ج.م</p>
-                        ) : (
-                          <p>
-                            {addingProduct.costPrice} {addingProduct.currency}
-                          </p>
-                        )}
-                        {addingProduct.costPriceUsd !== null &&
-                          addingProduct.costPriceUsd !== undefined && (
-                            <p className="text-[11px] font-mono text-primary-container">
-                              ${addingProduct.costPriceUsd}
-                            </p>
-                          )}
-                      </div>
+                      <p
+                        dir="ltr"
+                        className="font-bold text-primary-container font-mono text-right"
+                      >
+                        {addingProduct.costPriceRaw ?? addingProduct.costPrice}{" "}
+                        {addingProduct.currency ?? "غير محددة"}
+                      </p>
                     </div>
                     <div>
                       <p className="text-[11px] text-secondary">الحد الأدنى للكمية</p>
@@ -614,7 +605,7 @@ export function ProviderCatalogModal({
                               </div>
                               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-secondary">
                                 <span>
-                                  سعر المزود:{" "}
+                                  سعر الوحدة الأصلي:{" "}
                                   <strong
                                     dir="ltr"
                                     className="text-primary-container font-mono"
@@ -622,13 +613,6 @@ export function ProviderCatalogModal({
                                     {ext.costPriceRaw ?? ext.costPrice}{" "}
                                     {ext.currency ?? "غير محددة"}
                                   </strong>
-                                  {ext.costPriceEgp !== null &&
-                                    ext.costPriceEgp !== undefined &&
-                                    ext.currency !== "EGP" && (
-                                      <strong className="text-tertiary mr-1.5">
-                                        (≈ {ext.costPriceEgp} ج.م)
-                                      </strong>
-                                    )}
                                 </span>
                                 {ext.pricingType === "FIXED_PACKAGE_PRICE" ? (
                                   <span>• باقة ثابتة</span>
@@ -683,6 +667,20 @@ export function ProviderCatalogModal({
                                     </span>
                                   )}
                               </div>
+
+                              {ext.minQuantityTotalRaw && ext.currency && (
+                                <p className="text-[11px] text-secondary">
+                                  {ext.pricingType === "FIXED_PACKAGE_PRICE"
+                                    ? "تكلفة الباقة: "
+                                    : `التكلفة عند الحد الأدنى (${(ext.minQuantityForCalc ?? 1).toLocaleString("en-US")}): `}
+                                  <strong
+                                    dir="ltr"
+                                    className="text-on-surface font-mono"
+                                  >
+                                    {ext.minQuantityTotalRaw} {ext.currency}
+                                  </strong>
+                                </p>
+                              )}
                             </div>
 
                             <div className="flex items-center gap-2 shrink-0">

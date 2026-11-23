@@ -340,24 +340,9 @@ export class BrandOneCardAdapter implements IProviderAdapter {
   async fetchCatalog(
     ctx: ProviderAdapterContext,
   ): Promise<ProviderCatalogProduct[]> {
-    let effectiveCtx = ctx;
-    if (!ctx.defaultSourceCurrency) {
-      try {
-        const profile = await this.fetchProfile(ctx);
-        if (profile.currency?.trim()) {
-          effectiveCtx = {
-            ...ctx,
-            defaultSourceCurrency: profile.currency.trim().toUpperCase(),
-          };
-        }
-      } catch {
-        // Ignore profile lookup errors; fallback to item-level currency or needs_review
-      }
-    }
-
-    const baseEndpoint = effectiveCtx.endpoints.products || '/client/api/products';
-    const firstRaw = await this.requestJson<unknown>(effectiveCtx, 'GET', baseEndpoint);
-    const results = this.normalizeCatalogArray(firstRaw, effectiveCtx);
+    const baseEndpoint = ctx.endpoints.products || '/client/api/products';
+    const firstRaw = await this.requestJson<unknown>(ctx, 'GET', baseEndpoint);
+    const results = this.normalizeCatalogArray(firstRaw, ctx);
 
     let meta = this.extractPaginationMeta(firstRaw);
     let safety = 0;
@@ -366,11 +351,11 @@ export class BrandOneCardAdapter implements IProviderAdapter {
       const sep = baseEndpoint.includes('?') ? '&' : '?';
       const pagedEndpoint = `${baseEndpoint}${sep}page=${meta.nextPage}`;
       const nextRaw = await this.requestJson<unknown>(
-        effectiveCtx,
+        ctx,
         'GET',
         pagedEndpoint,
       );
-      const pageItems = this.normalizeCatalogArray(nextRaw, effectiveCtx);
+      const pageItems = this.normalizeCatalogArray(nextRaw, ctx);
       if (pageItems.length === 0) break;
       results.push(...pageItems);
       meta = this.extractPaginationMeta(nextRaw);

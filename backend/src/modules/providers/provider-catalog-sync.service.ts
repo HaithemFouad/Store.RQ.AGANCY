@@ -11,6 +11,7 @@ import { Connection, Model, Types } from 'mongoose';
 import type { AuthenticatedAdminContext } from '../../common/decorators/current-admin.decorator';
 import {
   areDecimalPricesEqual,
+  calculateOriginalCostDecimal,
   calculateSellPriceDecimal,
   convertProviderCostToStoreCurrency,
   normalizeDecimalInput,
@@ -98,6 +99,60 @@ export class ProviderCatalogSyncService {
     @InjectConnection()
     private readonly connection: Connection,
   ) {}
+
+  private resolveEffectiveProductPricing(
+    product: {
+      costPrice: number;
+      currency?: string | null;
+      pricingType?: string | null;
+      pricingOverride?: {
+        pricingType?: ProviderPricingType;
+        sourceCurrency?: string | null;
+      } | null;
+    },
+    provider: {
+      defaultSourceCurrency?: string | null;
+      defaultPricingMode?: string | null;
+    },
+  ): {
+    effectiveCurrency: string | null;
+    effectivePricingType: ProviderPricingType | null;
+    effectivePricingStatus: 'resolved' | 'needs_review';
+  } {
+    const effectiveCurrency =
+      product.pricingOverride?.sourceCurrency?.trim().toUpperCase() ||
+      product.currency?.trim().toUpperCase() ||
+      provider.defaultSourceCurrency?.trim().toUpperCase() ||
+      null;
+
+    const detectedType =
+      product.pricingType && product.pricingType !== 'unknown'
+        ? (product.pricingType as ProviderPricingType)
+        : null;
+
+    const providerFallbackType =
+      provider.defaultPricingMode &&
+      provider.defaultPricingMode !== 'AUTO_FROM_PRODUCT'
+        ? (provider.defaultPricingMode as ProviderPricingType)
+        : null;
+
+    const effectivePricingType: ProviderPricingType | null =
+      product.pricingOverride?.pricingType ??
+      detectedType ??
+      providerFallbackType ??
+      null;
+
+    const effectivePricingStatus: 'resolved' | 'needs_review' =
+      effectiveCurrency && effectivePricingType && product.costPrice > 0
+        ? 'resolved'
+        : 'needs_review';
+
+    return {
+      effectiveCurrency,
+      effectivePricingType,
+      effectivePricingStatus,
+    };
+  }
 
   private async getStoreUsdToEgpRate(): Promise<number | null> {
     try {
@@ -530,30 +585,62 @@ export class ProviderCatalogSyncService {
       })),
       products: products.map((p) => {
         const mapping = mappingByExternalId.get(p.externalId);
-        const effectiveCurrency =
-          p.pricingOverride?.sourceCurrency ??
-          p.currency ??
-          provider.defaultSourceCurrency ??
-          null;
-        const providerModeFallback =
-          provider.defaultPricingMode &&
-          provider.defaultPricingMode !== 'AUTO_FROM_PRODUCT'
-            ? (provider.defaultPricingMode as ProviderPricingType)
-            : null;
-        const effectivePricingType: ProviderPricingType =
-          p.pricingOverride?.pricingType ??
-          providerModeFallback ??
-          p.pricingType ??
-          'FIXED_PACKAGE_PRICE';
-        const effectivePricingStatus =
-          effectiveCurrency && p.costPrice > 0 ? 'resolved' : 'needs_review';
+        const {
+          effectiveCurrency,
+          effectivePricingType,
+          effectivePricingStatus,
+        } = this.resolveEffectiveProductPricing(p, provider);
+        const rawCostStr =
+          p.costPriceRaw ?? normalizeDecimalInput(p.costPrice) ?? '0';
         const { costPriceEgp, costPriceUsd } = this.resolveEgpAndUsdPrices(
           p.costPrice,
-          p.costPriceRaw,
+          rawCostStr,
           effectiveCurrency,
           p.secondaryPrices,
           usdToEgpRate,
         );
+
+        let minQuantityForCalc: number | null = null;
+        let minQuantityTotalRaw: string | null = null;
+        let minQuantityTotalEgp: string | null = null;
+
+        if (
+          effectiveCurrency &&
+          effectivePricingType &&
+          Number(rawCostStr) > 0
+        ) {
+          const targetQty =
+            effectivePricingType === 'FIXED_PACKAGE_PRICE'
+              ? 1
+              : effectivePricingType === 'QUANTITY_BASED_PRICE'
+                ? (p.allowedQuantities?.[0] ?? p.minQuantity ?? 1)
+                : (p.minQuantity ?? 1);
+
+          try {
+            const origMinCost = calculateOriginalCostDecimal({
+              pricingType: effectivePricingType,
+              baseAmount: rawCostStr,
+              quantity: targetQty,
+              allowedQuantities: p.allowedQuantities,
+            });
+            minQuantityForCalc = origMinCost.quantityUsed;
+            minQuantityTotalRaw = origMinCost.amountRaw;
+
+            const convertedMin = convertProviderCostToStoreCurrency({
+              amountInProviderCurrency: origMinCost.amountRaw,
+              providerCurrency: effectiveCurrency,
+              storeCurrency: 'EGP',
+              storeRatePerUsd: usdToEgpRate ? String(usdToEgpRate) : null,
+              targetDecimals: 4,
+            });
+            if (convertedMin) {
+              minQuantityTotalEgp = convertedMin.storeCostRaw;
+            }
+          } catch {
+            // Keep null if product requires custom review
+          }
+        }
+
         return {
           id: p._id.toString(),
           externalId: p.externalId,
@@ -561,7 +648,7 @@ export class ProviderCatalogSyncService {
           categoryId: p.categoryId,
           categoryLabel: p.categoryName,
           costPrice: p.costPrice,
-          costPriceRaw: p.costPriceRaw ?? normalizeDecimalInput(p.costPrice) ?? '0',
+          costPriceRaw: rawCostStr,
           price: p.costPrice,
           currency: effectiveCurrency,
           pricingType: effectivePricingType,
@@ -571,6 +658,9 @@ export class ProviderCatalogSyncService {
           pricingOverride: p.pricingOverride ?? null,
           costPriceEgp,
           costPriceUsd,
+          minQuantityForCalc,
+          minQuantityTotalRaw,
+          minQuantityTotalEgp,
           secondaryPrices: p.secondaryPrices ?? null,
           localDisplayPrices: p.localDisplayPrices ?? null,
           minQuantity: p.minQuantity ?? null,
@@ -644,21 +734,8 @@ export class ProviderCatalogSyncService {
     }
 
     const usdToEgpRate = await this.getStoreUsdToEgpRate();
-    const effectiveCurrency =
-      providerProduct.pricingOverride?.sourceCurrency ??
-      providerProduct.currency ??
-      provider.defaultSourceCurrency ??
-      null;
-    const providerModeFallback =
-      provider.defaultPricingMode &&
-      provider.defaultPricingMode !== 'AUTO_FROM_PRODUCT'
-        ? (provider.defaultPricingMode as ProviderPricingType)
-        : null;
-    const effectivePricingType =
-      providerProduct.pricingOverride?.pricingType ??
-      providerModeFallback ??
-      providerProduct.pricingType ??
-      'FIXED_PACKAGE_PRICE';
+    const { effectiveCurrency, effectivePricingType } =
+      this.resolveEffectiveProductPricing(providerProduct, provider);
 
     const { costPriceEgp, exchangeRateUsed } = this.resolveEgpAndUsdPrices(
       providerProduct.costPrice,
@@ -1058,15 +1135,12 @@ export class ProviderCatalogSyncService {
         if (item.maxQuantity !== undefined) {
           existingCached.maxQuantity = item.maxQuantity;
         }
-        const effectiveCurrencyAfterSync =
-          existingCached.pricingOverride?.sourceCurrency ??
-          existingCached.currency ??
-          provider.defaultSourceCurrency ??
-          null;
-        existingCached.pricingStatus =
-          effectiveCurrencyAfterSync && existingCached.costPrice > 0
-            ? 'resolved'
-            : 'needs_review';
+        const {
+          effectiveCurrency: effectiveCurrencyAfterSync,
+          effectivePricingType: effectivePricingTypeAfterSync,
+          effectivePricingStatus: effectivePricingStatusAfterSync,
+        } = this.resolveEffectiveProductPricing(existingCached, provider);
+        existingCached.pricingStatus = effectivePricingStatusAfterSync;
 
         if (availabilityChanged) {
           if (newAvailability === 'unavailable') {
@@ -1089,59 +1163,60 @@ export class ProviderCatalogSyncService {
           let newSellPrice = linkedMapping.calculatedSellPrice;
 
           if (priceChanged && newCost !== undefined && newCostRaw !== null) {
-            const effectiveCurrency =
-              existingCached.pricingOverride?.sourceCurrency ??
-              existingCached.currency ??
-              provider.defaultSourceCurrency ??
-              null;
-            const { costPriceEgp, exchangeRateUsed } =
-              this.resolveEgpAndUsdPrices(
-                newCost,
-                newCostRaw,
-                effectiveCurrency,
-                existingCached.secondaryPrices,
-                usdToEgpRate,
-              );
+            if (
+              effectiveCurrencyAfterSync &&
+              effectivePricingTypeAfterSync
+            ) {
+              const { costPriceEgp, exchangeRateUsed } =
+                this.resolveEgpAndUsdPrices(
+                  newCost,
+                  newCostRaw,
+                  effectiveCurrencyAfterSync,
+                  existingCached.secondaryPrices,
+                  usdToEgpRate,
+                );
 
-            if (costPriceEgp !== null) {
-              const newStoreCost = costPriceEgp;
+              if (costPriceEgp !== null) {
+                const newStoreCost = costPriceEgp;
 
-              // Preserve profitMarginPct strictly; recalculate selling price only!
-              newSellPrice = calculateSellingPrice(
-                newStoreCost,
-                linkedMapping.profitMarginPct,
-              );
-              linkedMapping.providerCost = newStoreCost;
-              linkedMapping.providerCostRaw = newCostRaw;
-              linkedMapping.providerCurrency = effectiveCurrency;
-              if (exchangeRateUsed) {
-                linkedMapping.exchangeRateUsed = exchangeRateUsed;
+                // Preserve profitMarginPct strictly; recalculate selling price only!
+                newSellPrice = calculateSellingPrice(
+                  newStoreCost,
+                  linkedMapping.profitMarginPct,
+                );
+                linkedMapping.providerCost = newStoreCost;
+                linkedMapping.providerCostRaw = newCostRaw;
+                linkedMapping.providerCurrency = effectiveCurrencyAfterSync;
+                linkedMapping.pricingType = effectivePricingTypeAfterSync;
+                if (exchangeRateUsed) {
+                  linkedMapping.exchangeRateUsed = exchangeRateUsed;
+                }
+                linkedMapping.calculatedSellPrice = newSellPrice;
+
+                if (Types.ObjectId.isValid(linkedMapping.productId)) {
+                  await this.storeProductModel
+                    .updateOne(
+                      { _id: new Types.ObjectId(linkedMapping.productId) },
+                      { $set: { costPrice: newStoreCost, sellPrice: newSellPrice, lastSyncedAt: now } },
+                    )
+                    .exec();
+                }
+
+                await this.changeHistoryModel.create({
+                  providerId: provider._id,
+                  providerName: provider.name,
+                  productId: linkedMapping.productId,
+                  providerProductId: existingCached._id,
+                  productName: existingCached.name,
+                  changeType: 'price_change',
+                  oldPrice: oldCost,
+                  newPrice: newStoreCost,
+                  profitMarginPct: linkedMapping.profitMarginPct,
+                  oldSellPrice,
+                  newSellPrice,
+                  changedAt: now,
+                });
               }
-              linkedMapping.calculatedSellPrice = newSellPrice;
-
-              if (Types.ObjectId.isValid(linkedMapping.productId)) {
-                await this.storeProductModel
-                  .updateOne(
-                    { _id: new Types.ObjectId(linkedMapping.productId) },
-                    { $set: { costPrice: newStoreCost, sellPrice: newSellPrice, lastSyncedAt: now } },
-                  )
-                  .exec();
-              }
-
-              await this.changeHistoryModel.create({
-                providerId: provider._id,
-                providerName: provider.name,
-                productId: linkedMapping.productId,
-                providerProductId: existingCached._id,
-                productName: existingCached.name,
-                changeType: 'price_change',
-                oldPrice: oldCost,
-                newPrice: newStoreCost,
-                profitMarginPct: linkedMapping.profitMarginPct,
-                oldSellPrice,
-                newSellPrice,
-                changedAt: now,
-              });
             }
           }
 

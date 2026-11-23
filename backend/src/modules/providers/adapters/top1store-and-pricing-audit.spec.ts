@@ -203,14 +203,14 @@ describe('Post-Implementation Audit: Top1StoreAdapter & Unified Pricing', () => 
     );
   });
 
-  it('Regression: Product 293 (Karak B) under technorex_compatible / top1store resolves USD even when product response omits currency', async () => {
+  it('Regression 1: Provider defaultSourceCurrency=null with profile returning EGP does NOT store EGP; product stays undefined/needs_review', async () => {
     const fetchMock = jest.fn(async (url: string) => {
       if (url.includes('/client/api/profile')) {
         return {
           ok: true,
           status: 200,
           text: async () =>
-            JSON.stringify({ balance: '0.798', currency: 'USD' }),
+            JSON.stringify({ balance: '100', currency: 'EGP' }),
         } as Response;
       }
       if (url.includes('/client/api/products')) {
@@ -251,9 +251,54 @@ describe('Post-Implementation Audit: Top1StoreAdapter & Unified Pricing', () => 
     expect(products).toHaveLength(1);
     const prod293 = products[0];
     expect(prod293.externalId).toBe('293');
+    expect(prod293.currency).toBeUndefined();
+    expect(prod293.pricingType).toBe('QUANTITY_BASED_PRICE');
+    expect(prod293.pricingStatus).toBe('needs_review');
+    expect(prod293.costPriceRaw).toBe('0.0000150671497');
+  });
+
+  it('Regression 2: BrandOneCardAdapter with defaultSourceCurrency=USD resolves Product 293 to USD even when product omits currency', async () => {
+    const fetchMock = jest.fn(async (url: string) => {
+      if (url.includes('/client/api/products')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify([
+              {
+                id: 293,
+                name: 'Karak B',
+                price: 0.0000150671497,
+                base_price: null,
+                parent_id: 42,
+                category_name: 'KARAK CHAT',
+                product_type: 'specificPackage',
+                qty_values: ['55000', '110000', '220000'],
+                available: true,
+              },
+            ]),
+        } as Response;
+      }
+      return {
+        ok: false,
+        status: 404,
+        text: async () => '{}',
+      } as Response;
+    });
+
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const brandAdapter = new BrandOneCardAdapter();
+    const products = await brandAdapter.fetchCatalog({
+      ...baseCtx,
+      defaultSourceCurrency: 'USD',
+    });
+
+    expect(products).toHaveLength(1);
+    const prod293 = products[0];
+    expect(prod293.externalId).toBe('293');
     expect(prod293.currency).toBe('USD');
     expect(prod293.pricingType).toBe('QUANTITY_BASED_PRICE');
     expect(prod293.pricingStatus).toBe('resolved');
-    expect(prod293.costPriceRaw).toBe('0.0000150671497');
   });
 });

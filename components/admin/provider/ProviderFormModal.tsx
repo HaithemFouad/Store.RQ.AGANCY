@@ -93,7 +93,11 @@ export function ProviderFormModal({
     setProductsEndpoint(descriptor.defaultEndpoints.products);
     setOrderEndpoint(descriptor.defaultEndpoints.order);
     setStatusEndpoint(descriptor.defaultEndpoints.status);
-    if (nextAdapterType === "top1store" && !defaultSourceCurrency) {
+    const isTop1Store =
+      nextAdapterType === "top1store" ||
+      code.trim().toUpperCase() === "TOP1STORE" ||
+      name.trim().toUpperCase().includes("TOP1STORE");
+    if (isTop1Store && !defaultSourceCurrency) {
       setDefaultSourceCurrency("USD");
     }
   };

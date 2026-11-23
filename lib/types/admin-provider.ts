@@ -157,6 +157,9 @@ export interface ProviderExternalProduct {
   costPrice?: number;
   costPriceEgp?: number | null;
   costPriceUsd?: number | null;
+  minQuantityForCalc?: number | null;
+  minQuantityTotalRaw?: string | null;
+  minQuantityTotalEgp?: string | null;
   price?: number;
   currency?: string;
   minQuantity?: number | null;
@@ -194,6 +197,9 @@ export interface CachedProviderProduct {
   localDisplayPrices?: Record<string, string> | null;
   costPriceEgp?: number | null;
   costPriceUsd?: number | null;
+  minQuantityForCalc?: number | null;
+  minQuantityTotalRaw?: string | null;
+  minQuantityTotalEgp?: string | null;
   secondaryPrices?: Record<string, number> | null;
   minQuantity?: number | null;
   maxQuantity?: number | null;
