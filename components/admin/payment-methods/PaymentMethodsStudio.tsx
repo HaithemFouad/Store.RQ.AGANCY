@@ -7,6 +7,7 @@ import {
   AdminPageSkeleton,
 } from "@/components/admin/AdminStateFeedback";
 import { PaymentMethodImageField } from "@/components/admin/payment-methods/PaymentMethodImageField";
+import { SafeImage } from "@/components/store/SafeImage";
 import {
   AdminPaymentMethodsApiError,
   archiveAdminPaymentMethodApi,
@@ -1455,18 +1456,15 @@ export function PaymentMethodsStudio() {
                           method.imageUrl ? "bg-surface-container-high" : `p-2.5 ${method.iconWrapperClass}`
                         }`}
                       >
-                        {method.imageUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={method.imageUrl}
-                            alt={method.nameAr}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <span className="material-symbols-outlined text-[26px]">
-                            {method.icon}
-                          </span>
-                        )}
+                        <SafeImage
+                          src={method.imageUrl}
+                          alt={method.nameAr}
+                          width={48}
+                          height={48}
+                          fallbackIcon={method.icon}
+                          iconClassName="material-symbols-outlined text-[26px]"
+                          className="w-full h-full object-cover"
+                        />
                       </div>
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">

@@ -1,4 +1,5 @@
-import { Module } from '@nestjs/common';
+import { CacheModule } from '@nestjs/cache-manager';
+import { Logger, Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
@@ -9,6 +10,8 @@ import { HealthModule } from './health/health.module';
 import { AdminsModule } from './modules/admins/admins.module';
 import { AuditLogsModule } from './modules/audit-logs/audit-logs.module';
 import { AuthModule } from './modules/auth/auth.module';
+import { BannersModule } from './modules/banners/banners.module';
+import { CurrenciesModule } from './modules/currencies/currencies.module';
 import { CustomerAuthModule } from './modules/customer-auth/customer-auth.module';
 import { CustomersModule } from './modules/customers/customers.module';
 import { FavoritesModule } from './modules/favorites/favorites.module';
@@ -37,11 +40,31 @@ import { StoreModule } from './modules/store/store.module';
         },
       ],
     }),
+    CacheModule.registerAsync({
+      isGlobal: true,
+      imports: [ConfigModule],
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService) => {
+        const logger = new Logger('CacheModule');
+        const redisUrl = configService.get<string>('REDIS_URL');
+        if (redisUrl) {
+          logger.log(
+            'REDIS_URL detected; using in-memory cache until Redis store adapter is enabled.',
+          );
+        }
+        return {
+          ttl: 120_000, // 2 minutes default TTL (ms)
+          max: 500,
+        };
+      },
+    }),
     DatabaseModule,
     RolesModule,
     AdminsModule,
     AuditLogsModule,
     AuthModule,
+    BannersModule,
+    CurrenciesModule,
     CustomerAuthModule,
     CustomersModule,
     FavoritesModule,

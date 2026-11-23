@@ -7,11 +7,13 @@
 export interface StoreSection {
   id: string;
   name: string;
+  nameEn?: string;
   description: string;
   /** Material icon name or image URL/object-URL */
   icon: string;
   order: number;
   isActive: boolean;
+  isVisible?: boolean;
   productsCount: number;
   activeProductsCount: number;
   isArchived: boolean;
@@ -21,9 +23,11 @@ export interface StoreSection {
 
 export interface StoreSectionInput {
   name: string;
+  nameEn?: string;
   description: string;
   icon: string;
   isActive: boolean;
+  isVisible?: boolean;
   badgeText?: string;
 }
 
@@ -91,6 +95,7 @@ export interface StoreProduct {
   logo: string;
   banner?: string;
   isActive: boolean;
+  isVisible?: boolean;
   isArchived?: boolean;
   order: number;
   openingType: ProductOpeningType;
@@ -119,6 +124,7 @@ export interface StoreProductInput {
   logo: string;
   banner?: string;
   isActive: boolean;
+  isVisible?: boolean;
   openingType: ProductOpeningType;
   pricingType: ProductPricingType;
   fulfillment: ProductFulfillmentType;

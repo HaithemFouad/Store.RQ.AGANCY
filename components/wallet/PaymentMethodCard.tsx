@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { SafeImage } from "@/components/store/SafeImage";
 import type { CustomerPaymentMethod } from "@/lib/types/payment-deposit";
 
 interface PaymentMethodCardProps {
@@ -54,18 +55,15 @@ export function PaymentMethodCard({
                   : "bg-gradient-to-br from-secondary-container/60 to-surface-container-lowest border border-primary-container/30 text-primary-container"
             }`}
           >
-            {method.imageUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={method.imageUrl}
-                alt={method.name}
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <span className="material-symbols-outlined text-[26px]">
-                {method.icon}
-              </span>
-            )}
+            <SafeImage
+              src={method.imageUrl}
+              alt={method.name}
+              width={48}
+              height={48}
+              fallbackIcon={method.icon}
+              iconClassName="material-symbols-outlined text-[26px]"
+              className="w-full h-full object-cover"
+            />
           </div>
 
           <div className="flex flex-col items-end gap-1">

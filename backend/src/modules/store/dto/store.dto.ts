@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayNotEmpty,
   IsArray,
@@ -8,11 +8,26 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   Min,
   MinLength,
   ValidateNested,
 } from 'class-validator';
+
+export const DEFAULT_SECTION_ICON = 'category';
+export const DEFAULT_PRODUCT_ICON = 'inventory_2';
+
+export const STORE_IMAGE_UPLOAD_PATH_REGEX =
+  /^\/uploads\/(products|sections)\/[a-f0-9-]+(-thumb|-full)?\.webp$/;
+
+export const MATERIAL_SYMBOL_NAME_REGEX = /^[a-z][a-z0-9_]{1,40}$/;
+
+export const STORE_IMAGE_OR_ICON_REGEX =
+  /^(\/uploads\/(products|sections)\/[a-f0-9-]+(-thumb|-full)?\.webp|[a-z][a-z0-9_]{1,40})?$/;
+
+export const STORE_BANNER_UPLOAD_OR_EMPTY_REGEX =
+  /^(\/uploads\/(products|sections)\/[a-f0-9-]+(-thumb|-full)?\.webp)?$/;
 
 export class CreateStoreSectionDto {
   @IsString()
@@ -21,15 +36,37 @@ export class CreateStoreSectionDto {
 
   @IsOptional()
   @IsString()
-  description?: string;
+  nameEn?: string;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  )
+  @IsString()
+  slug?: string;
 
   @IsOptional()
   @IsString()
+  description?: string;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @Matches(STORE_IMAGE_OR_ICON_REGEX, {
+    message:
+      'أيقونة/صورة القسم يجب أن تكون مسار رفع صالح (/uploads/sections/...webp) أو اسم أيقونة Material Symbols صالح (ويرفض روابط blob: أو data: أو الروابط الخارجية).',
+  })
   icon?: string;
 
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isVisible?: boolean;
 
   @IsOptional()
   @IsString()
@@ -44,15 +81,37 @@ export class UpdateStoreSectionDto {
 
   @IsOptional()
   @IsString()
-  description?: string;
+  nameEn?: string;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  )
+  @IsString()
+  slug?: string;
 
   @IsOptional()
   @IsString()
+  description?: string;
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @Matches(STORE_IMAGE_OR_ICON_REGEX, {
+    message:
+      'أيقونة/صورة القسم يجب أن تكون مسار رفع صالح (/uploads/sections/...webp) أو اسم أيقونة Material Symbols صالح (ويرفض روابط blob: أو data: أو الروابط الخارجية).',
+  })
   icon?: string;
 
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isVisible?: boolean;
 
   @IsOptional()
   @IsBoolean()
@@ -198,16 +257,34 @@ export class CreateStoreProductDto {
   description?: string;
 
   @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
   @IsString()
+  @Matches(STORE_IMAGE_OR_ICON_REGEX, {
+    message:
+      'صورة المنتج (logo) يجب أن تكون مسار رفع صالح (/uploads/products/...webp) أو اسم أيقونة صالح (ويرفض روابط blob: أو data: أو الروابط الخارجية).',
+  })
   logo?: string;
 
   @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
   @IsString()
+  @Matches(STORE_BANNER_UPLOAD_OR_EMPTY_REGEX, {
+    message:
+      'بانر المنتج (banner) يجب أن يكون مسار رفع صالح (/uploads/products/...webp) أو فارغاً (ويرفض روابط blob: أو data: أو الروابط الخارجية).',
+  })
   banner?: string;
 
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isVisible?: boolean;
 
   @IsIn(['packages_page', 'direct_modal', 'server_first', 'custom'])
   openingType!: 'packages_page' | 'direct_modal' | 'server_first' | 'custom';
@@ -278,16 +355,34 @@ export class UpdateStoreProductDto {
   description?: string;
 
   @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
   @IsString()
+  @Matches(STORE_IMAGE_OR_ICON_REGEX, {
+    message:
+      'صورة المنتج (logo) يجب أن تكون مسار رفع صالح (/uploads/products/...webp) أو اسم أيقونة صالح (ويرفض روابط blob: أو data: أو الروابط الخارجية).',
+  })
   logo?: string;
 
   @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
   @IsString()
+  @Matches(STORE_BANNER_UPLOAD_OR_EMPTY_REGEX, {
+    message:
+      'بانر المنتج (banner) يجب أن يكون مسار رفع صالح (/uploads/products/...webp) أو فارغاً (ويرفض روابط blob: أو data: أو الروابط الخارجية).',
+  })
   banner?: string;
 
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isVisible?: boolean;
 
   @IsOptional()
   @IsBoolean()
@@ -342,8 +437,13 @@ export class UpdateStoreProductDto {
 }
 
 export class UpdateProductStatusDto {
+  @IsOptional()
   @IsBoolean()
-  isActive!: boolean;
+  isActive?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isVisible?: boolean;
 }
 
 export class BulkUpdateProductStatusDto {
@@ -352,8 +452,8 @@ export class BulkUpdateProductStatusDto {
   @IsString({ each: true })
   productIds!: string[];
 
-  @IsIn(['activate', 'deactivate'])
-  action!: 'activate' | 'deactivate';
+  @IsIn(['activate', 'deactivate', 'show', 'hide'])
+  action!: 'activate' | 'deactivate' | 'show' | 'hide';
 }
 
 export class PublicProductsQueryDto {

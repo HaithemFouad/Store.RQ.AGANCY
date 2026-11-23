@@ -274,6 +274,18 @@ export const ADMIN_PAGE_PERMISSION_TREE: AdminPageModuleDefinition[] = [
         href: "/admin/store/products/new",
         description: "إنشاء منتج جديد وحقول الطلب",
       },
+      {
+        id: "sub:store:banners",
+        label: "البانرات",
+        href: "/admin/banners",
+        description: "إدارة شرائح البانر الإعلانية في الصفحة الرئيسية",
+      },
+      {
+        id: "sub:store:currencies",
+        label: "الأسعار الإضافية",
+        href: "/admin/currencies",
+        description: "إدارة عملات العرض الإضافية وأسعار الصرف مقابل الدولار",
+      },
     ],
     contentPermissions: [
       {

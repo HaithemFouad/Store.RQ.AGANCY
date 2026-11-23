@@ -1,6 +1,7 @@
 import {
   IsBoolean,
   IsEmail,
+  IsIn,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -43,6 +44,10 @@ export class StartCustomerRegistrationDto {
 
   @IsOptional()
   @IsString()
+  @IsIn(['EGP'], {
+    message:
+      'عملة الحساب الأساسية المدعومة حالياً هي الجنيه المصري (EGP) فقط.',
+  })
   currency?: string;
 
   @IsOptional()

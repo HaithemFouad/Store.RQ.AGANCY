@@ -36,16 +36,10 @@ export function StoreLoadingScreen({
     }, durationMs);
   }, []);
 
-  // Derive state during render when pathname changes (except for category routes)
+  // Derive state during render when pathname changes (except for store section routes)
   if (!isStaticFallback && pathname !== prevPathname) {
     setPrevPathname(pathname);
-    const isCategoryRoute =
-      pathname?.startsWith("/categories") ||
-      pathname?.startsWith("/category") ||
-      pathname?.startsWith("/app-recharge") ||
-      pathname?.startsWith("/games") ||
-      pathname?.startsWith("/digital-cards") ||
-      pathname?.startsWith("/telecom-data");
+    const isCategoryRoute = pathname?.startsWith("/store/");
     if (!isCategoryRoute) {
       setIsFadingOut(false);
       setIsVisible(true);

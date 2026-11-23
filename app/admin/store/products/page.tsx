@@ -8,6 +8,7 @@ import {
   OpeningTypeBadge,
   PricingTypeBadge,
 } from "@/components/admin/store/StoreBadges";
+import { SafeImage } from "@/components/store/SafeImage";
 import {
   AdminProductsApiError,
   bulkUpdateAdminProductsApi,
@@ -15,6 +16,11 @@ import {
   fetchAdminProductsApi,
   toggleAdminProductStatusApi,
 } from "@/lib/api/admin-products";
+import {
+  DEFAULT_PRODUCT_ICON,
+  resolveMaterialIconName,
+  resolveStoreAssetUrl,
+} from "@/lib/api/storefront";
 import type {
   ProductFulfillmentType,
   ProductOpeningType,
@@ -478,10 +484,21 @@ export default function AdminAllProductsPage() {
                     </td>
                     <td className="py-3 px-3">
                       <div className="flex items-center gap-2.5">
-                        <div className="w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center text-primary-container shrink-0">
-                          <span className="material-symbols-outlined text-[20px]">
-                            {product.logo || "inventory_2"}
-                          </span>
+                        <div className="w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center text-primary-container shrink-0 overflow-hidden">
+                          <SafeImage
+                            src={
+                              resolveStoreAssetUrl(product.banner) ||
+                              resolveStoreAssetUrl(product.logo)
+                            }
+                            alt={product.name}
+                            width={40}
+                            height={40}
+                            fallbackIcon={resolveMaterialIconName(
+                              product.logo,
+                              DEFAULT_PRODUCT_ICON
+                            )}
+                            iconClassName="material-symbols-outlined text-[20px] text-primary-container"
+                          />
                         </div>
                         <div>
                           <p className="font-bold text-on-surface">
@@ -577,10 +594,21 @@ export default function AdminAllProductsPage() {
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center text-primary-container shrink-0">
-                    <span className="material-symbols-outlined">
-                      {product.logo || "inventory_2"}
-                    </span>
+                  <div className="w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center text-primary-container shrink-0 overflow-hidden">
+                    <SafeImage
+                      src={
+                        resolveStoreAssetUrl(product.banner) ||
+                        resolveStoreAssetUrl(product.logo)
+                      }
+                      alt={product.name}
+                      width={40}
+                      height={40}
+                      fallbackIcon={resolveMaterialIconName(
+                        product.logo,
+                        DEFAULT_PRODUCT_ICON
+                      )}
+                      iconClassName="material-symbols-outlined text-primary-container"
+                    />
                   </div>
                   <div className="min-w-0">
                     <h3 className="font-bold text-body-md text-on-surface truncate">

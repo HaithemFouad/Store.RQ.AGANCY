@@ -117,6 +117,9 @@ export class Customer {
   @Prop({ type: String, default: 'EGP', trim: true })
   currency!: string;
 
+  @Prop({ type: String, default: null, uppercase: true, trim: true })
+  secondaryCurrency?: string | null;
+
   @Prop({ type: Boolean, default: false, index: true })
   kycVerified!: boolean;
 

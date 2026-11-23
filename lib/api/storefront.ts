@@ -4,34 +4,76 @@ const API_BASE_URL = (
 
 const API_ORIGIN = API_BASE_URL.replace(/\/api\/v1$/, "");
 
-export function resolveStoreAssetUrl(path?: string | null): string {
-  if (!path) return "";
-  if (
-    path.startsWith("http://") ||
-    path.startsWith("https://") ||
-    path.startsWith("data:") ||
-    path.startsWith("/")
-  ) {
-    if (path.startsWith("/uploads/")) {
-      return `${API_ORIGIN}${path}`;
-    }
-    return path;
+export function resolveStoreAssetUrl(
+  path?: string | null
+): string | undefined {
+  if (!path) return undefined;
+  const trimmed = path.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("blob:") || trimmed.startsWith("data:")) {
+    return undefined;
   }
-  return "";
+  if (trimmed.startsWith("/uploads/")) {
+    return `${API_ORIGIN}${trimmed}`;
+  }
+  if (
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("/")
+  ) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+export const DEFAULT_SECTION_ICON = "category";
+export const DEFAULT_PRODUCT_ICON = "inventory_2";
+
+export function resolveMaterialIconName(
+  value?: string | null,
+  fallback = DEFAULT_SECTION_ICON
+): string {
+  if (!value) return fallback;
+  const trimmed = value.trim();
+  if (!trimmed) return fallback;
+  if (/^[a-f0-9]{24}$/i.test(trimmed)) return fallback;
+  if (/^[a-z][a-z0-9_]{1,40}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return fallback;
 }
 
 export interface PublicStoreSection {
   id: string;
   name: string;
+  nameEn?: string;
+  slug?: string;
+  previousSlugs?: string[];
   description: string;
   icon: string;
   order: number;
   isActive: boolean;
+  isVisible?: boolean;
   isArchived: boolean;
   badgeText?: string;
   popularityPct: number;
   productsCount: number;
   activeProductsCount: number;
+}
+
+export interface PublicResolvedSectionResponse {
+  section: PublicStoreSection;
+  canonicalSlug: string | null;
+  isCanonical: boolean;
+  matchedBy: "slug" | "previousSlug" | "objectId";
+}
+
+export function getStoreSectionHref(section: {
+  id: string;
+  slug?: string | null;
+}): string {
+  const cleanSlug = section.slug?.trim();
+  return `/store/${cleanSlug || section.id}`;
 }
 
 export interface PublicStoreProductPackage {
@@ -52,6 +94,29 @@ export interface PublicStoreProductServer {
   packages: PublicStoreProductPackage[];
 }
 
+export interface PublicStoreProductField {
+  id: string;
+  label: string;
+  kind:
+    | "player_id"
+    | "user_id"
+    | "egypt_phone"
+    | "email"
+    | "quantity"
+    | "amount"
+    | "notes"
+    | "text"
+    | "number"
+    | "select";
+  placeholder?: string;
+  required: boolean;
+  min?: number;
+  max?: number;
+  validationPattern?: string;
+  options?: string[];
+  order: number;
+}
+
 export interface PublicStoreProduct {
   id: string;
   sectionId: string;
@@ -68,8 +133,11 @@ export interface PublicStoreProduct {
   currency: string;
   monthlySalesCount: number;
   availability: "available" | "unavailable" | "unknown";
+  isActive?: boolean;
+  isVisible?: boolean;
   isAvailableForPurchase: boolean;
-  fields: Record<string, unknown>[];
+  isPurchasable?: boolean;
+  fields: PublicStoreProductField[];
   singlePrice?: { sellPrice: number };
   packages?: PublicStoreProductPackage[];
   servers?: PublicStoreProductServer[];
@@ -84,6 +152,32 @@ export interface PublicProductsPageResponse {
 
 export interface PublicProductSearchResponse {
   items: PublicStoreProduct[];
+}
+
+export interface PublicStoreBanner {
+  id: string;
+  imageDesktopUrl: string;
+  imageMobileUrl?: string;
+  altText: string;
+  linkUrl?: string;
+  order: number;
+}
+
+export async function fetchPublicStoreBannersApi(
+  signal?: AbortSignal
+): Promise<PublicStoreBanner[]> {
+  const response = await fetch(`${API_BASE_URL}/store/banners`, {
+    method: "GET",
+    cache: "no-store",
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error("تعذر تحميل بانرات المتجر في الوقت الحالي.");
+  }
+
+  const data = (await response.json()) as { banners?: PublicStoreBanner[] };
+  return Array.isArray(data.banners) ? data.banners : [];
 }
 
 export async function fetchPublicStoreSectionsApi(
@@ -101,6 +195,33 @@ export async function fetchPublicStoreSectionsApi(
 
   const data = (await response.json()) as { sections?: PublicStoreSection[] };
   return Array.isArray(data.sections) ? data.sections : [];
+}
+
+export async function fetchPublicStoreSectionBySlugOrIdApi(
+  slugOrId: string,
+  signal?: AbortSignal
+): Promise<PublicResolvedSectionResponse | null> {
+  const trimmed = slugOrId.trim();
+  if (!trimmed) return null;
+
+  const response = await fetch(
+    `${API_BASE_URL}/store/sections/${encodeURIComponent(trimmed)}`,
+    {
+      method: "GET",
+      cache: "no-store",
+      signal,
+    }
+  );
+
+  if (response.status === 404) {
+    return null;
+  }
+
+  if (!response.ok) {
+    throw new Error("تعذر تحميل بيانات القسم في الوقت الحالي.");
+  }
+
+  return (await response.json()) as PublicResolvedSectionResponse;
 }
 
 export async function fetchPublicProductsApi(params: {

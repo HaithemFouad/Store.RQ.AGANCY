@@ -1,5 +1,6 @@
 "use client";
 
+import { SafeImage } from "@/components/store/SafeImage";
 import type { DemoUser } from "@/types/store";
 
 interface UserProfileSidebarProps {
@@ -15,17 +16,15 @@ export function UserProfileSidebar({ user }: UserProfileSidebarProps) {
         <div className="relative shrink-0">
           <div className="w-12 h-12 rounded-full bg-surface-container-lowest p-0.5 border border-primary-container/50 shadow-[0_0_15px_rgba(255,196,0,0.2)] flex items-center justify-center">
             <div className="w-full h-full rounded-full bg-surface-container flex items-center justify-center text-primary-container overflow-hidden">
-              {user.avatarUrl ? (
-                <img
-                  src={user.avatarUrl}
-                  alt={user.name}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <span className="material-symbols-outlined text-[26px]">
-                  account_circle
-                </span>
-              )}
+              <SafeImage
+                src={user.avatarUrl}
+                alt={user.name}
+                width={48}
+                height={48}
+                fallbackIcon="account_circle"
+                iconClassName="material-symbols-outlined text-[26px]"
+                className="w-full h-full object-cover"
+              />
             </div>
           </div>
           <span

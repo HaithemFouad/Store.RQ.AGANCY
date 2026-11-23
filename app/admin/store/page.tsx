@@ -1,10 +1,12 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ConfirmArchiveDeleteModal } from "@/components/admin/store/ConfirmArchiveDeleteModal";
 import { SectionDrawer } from "@/components/admin/store/SectionDrawer";
 import { SectionStatusBadge } from "@/components/admin/store/StoreBadges";
+import { SafeImage } from "@/components/store/SafeImage";
 import {
   AdminCategoriesApiError,
   createAdminCategoryApi,
@@ -13,12 +15,22 @@ import {
   reorderAdminCategoriesApi,
   updateAdminCategoryApi,
 } from "@/lib/api/admin-categories";
+import {
+  resolveMaterialIconName,
+  resolveStoreAssetUrl,
+} from "@/lib/api/storefront";
 import type { StoreSection, StoreSectionInput } from "@/lib/types/admin-store";
 
-type SectionFilter = "all" | "active" | "hidden" | "archived";
+type SectionFilter =
+  | "all"
+  | "available"
+  | "unavailable"
+  | "hidden"
+  | "archived";
 type ViewMode = "grid" | "list";
 
 export default function AdminStoreSectionsPage() {
+  const queryClient = useQueryClient();
   const [sections, setSections] = useState<StoreSection[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -62,10 +74,14 @@ export default function AdminStoreSectionsPage() {
 
   const filteredSections = useMemo(() => {
     return sections.filter((sec) => {
-      if (statusFilter === "active" && (!sec.isActive || sec.isArchived)) {
+      const visible = sec.isVisible ?? sec.isActive;
+      if (statusFilter === "available" && (sec.isArchived || !visible || !sec.isActive)) {
         return false;
       }
-      if (statusFilter === "hidden" && (sec.isActive || sec.isArchived)) {
+      if (statusFilter === "unavailable" && (sec.isArchived || !visible || sec.isActive)) {
+        return false;
+      }
+      if (statusFilter === "hidden" && (sec.isArchived || visible)) {
         return false;
       }
       if (statusFilter === "archived" && !sec.isArchived) {
@@ -88,11 +104,23 @@ export default function AdminStoreSectionsPage() {
     [sections]
   );
   const activeSectionsCount = useMemo(
-    () => sections.filter((s) => s.isActive && !s.isArchived).length,
+    () =>
+      sections.filter(
+        (s) => !s.isArchived && (s.isVisible ?? s.isActive) && s.isActive
+      ).length,
+    [sections]
+  );
+  const unavailableSectionsCount = useMemo(
+    () =>
+      sections.filter(
+        (s) => !s.isArchived && (s.isVisible ?? s.isActive) && !s.isActive
+      ).length,
     [sections]
   );
   const hiddenSectionsCount = useMemo(
-    () => sections.filter((s) => !s.isActive || s.isArchived).length,
+    () =>
+      sections.filter((s) => !s.isArchived && !(s.isVisible ?? s.isActive))
+        .length,
     [sections]
   );
 
@@ -116,6 +144,7 @@ export default function AdminStoreSectionsPage() {
       await updateAdminCategoryApi(editingSection.id, input);
     }
     await loadSections();
+    await queryClient.invalidateQueries({ queryKey: ["storefront"] });
   };
 
   const handleToggleStatus = async (sec: StoreSection) => {
@@ -126,11 +155,31 @@ export default function AdminStoreSectionsPage() {
         isArchived: false,
       });
       await loadSections();
+      await queryClient.invalidateQueries({ queryKey: ["storefront"] });
     } catch (err) {
       setActionError(
         err instanceof AdminCategoriesApiError
           ? err.message
           : "تعذر تحديث حالة القسم عبر الخادم."
+      );
+    }
+  };
+
+  const handleToggleVisibility = async (sec: StoreSection) => {
+    setActionError(null);
+    const currentVisible = sec.isVisible ?? sec.isActive;
+    try {
+      await updateAdminCategoryApi(sec.id, {
+        isVisible: !currentVisible,
+        isArchived: false,
+      });
+      await loadSections();
+      await queryClient.invalidateQueries({ queryKey: ["storefront"] });
+    } catch (err) {
+      setActionError(
+        err instanceof AdminCategoriesApiError
+          ? err.message
+          : "تعذر تحديث ظهور القسم عبر الخادم."
       );
     }
   };
@@ -289,10 +338,14 @@ export default function AdminStoreSectionsPage() {
             {(
               [
                 { id: "all", label: `الكل (${sections.length})` },
-                { id: "active", label: `مفعل (${activeSectionsCount})` },
+                { id: "available", label: `متاح (${activeSectionsCount})` },
+                {
+                  id: "unavailable",
+                  label: `غير متاح (${unavailableSectionsCount})`,
+                },
                 {
                   id: "hidden",
-                  label: `مخفي (${sections.filter((s) => !s.isActive && !s.isArchived).length})`,
+                  label: `مخفي (${hiddenSectionsCount})`,
                 },
                 {
                   id: "archived",
@@ -417,10 +470,7 @@ export default function AdminStoreSectionsPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {filteredSections.map((sec) => {
             const globalIndex = sections.findIndex((s) => s.id === sec.id);
-            const isImageIcon =
-              sec.icon.startsWith("http") ||
-              sec.icon.startsWith("blob:") ||
-              sec.icon.startsWith("/");
+            const isVisible = sec.isVisible ?? sec.isActive;
 
             return (
               <article
@@ -437,24 +487,31 @@ export default function AdminStoreSectionsPage() {
                         drag_indicator
                       </span>
                       <div className="w-11 h-11 rounded-xl bg-surface-container-high flex items-center justify-center text-primary-container shrink-0 overflow-hidden">
-                        {isImageIcon ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={sec.icon}
-                            alt={sec.name}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <span className="material-symbols-outlined text-[24px]">
-                            {sec.icon}
-                          </span>
-                        )}
+                        <SafeImage
+                          src={resolveStoreAssetUrl(sec.icon)}
+                          alt={sec.name}
+                          width={44}
+                          height={44}
+                          fallbackIcon={resolveMaterialIconName(
+                            sec.icon,
+                            "category"
+                          )}
+                          iconClassName="material-symbols-outlined text-[24px] text-primary-container"
+                        />
                       </div>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <h2 className="font-bold text-title-md text-on-surface truncate">
                             {sec.name}
                           </h2>
+                          {sec.nameEn && (
+                            <span
+                              dir="ltr"
+                              className="text-[11px] font-semibold text-secondary truncate"
+                            >
+                              ({sec.nameEn})
+                            </span>
+                          )}
                           {sec.badgeText && (
                             <span className="px-2 py-0.5 rounded-full bg-primary-container/15 text-primary-container text-[10px] font-bold shrink-0">
                               {sec.badgeText}
@@ -467,24 +524,50 @@ export default function AdminStoreSectionsPage() {
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={sec.isActive && !sec.isArchived}
-                      aria-label={`تبديل حالة ${sec.name}`}
-                      onClick={() => handleToggleStatus(sec)}
-                      className={`w-11 h-6 rounded-full relative transition-colors shrink-0 cursor-pointer ${
-                        sec.isActive && !sec.isArchived
-                          ? "bg-tertiary"
-                          : "bg-surface-container-highest"
-                      }`}
-                    >
-                      <span
-                        className={`absolute top-1 w-4 h-4 rounded-full bg-surface-container-lowest transition-all ${
-                          sec.isActive && !sec.isArchived ? "left-1" : "right-1"
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleVisibility(sec)}
+                        title={
+                          isVisible
+                            ? "إخفاء عن العملاء"
+                            : "إظهار للعملاء"
+                        }
+                        aria-label={
+                          isVisible
+                            ? `إخفاء ${sec.name} عن العملاء`
+                            : `إظهار ${sec.name} للعملاء`
+                        }
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                          isVisible
+                            ? "bg-surface-container text-secondary hover:text-on-surface"
+                            : "bg-primary-container/20 text-primary-container"
                         }`}
-                      />
-                    </button>
+                      >
+                        <span className="material-symbols-outlined text-[18px]">
+                          {isVisible ? "visibility" : "visibility_off"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={sec.isActive && !sec.isArchived}
+                        title="متاح للشراء"
+                        aria-label={`متاح للشراء: ${sec.name}`}
+                        onClick={() => handleToggleStatus(sec)}
+                        className={`w-11 h-6 rounded-full relative transition-colors shrink-0 cursor-pointer ${
+                          sec.isActive && !sec.isArchived
+                            ? "bg-tertiary"
+                            : "bg-surface-container-highest"
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-1 w-4 h-4 rounded-full bg-surface-container-lowest transition-all ${
+                            sec.isActive && !sec.isArchived ? "left-1" : "right-1"
+                          }`}
+                        />
+                      </button>
+                    </div>
                   </div>
 
                   <p className="text-body-sm text-secondary line-clamp-2 leading-relaxed">
@@ -494,6 +577,7 @@ export default function AdminStoreSectionsPage() {
                   <div className="flex items-center justify-between text-[12px] pt-1">
                     <SectionStatusBadge
                       isActive={sec.isActive}
+                      isVisible={isVisible}
                       isArchived={sec.isArchived}
                     />
                     <span className="text-tertiary font-bold">
@@ -573,7 +657,7 @@ export default function AdminStoreSectionsPage() {
               <tr>
                 <th className="py-3 px-4">الترتيب</th>
                 <th className="py-3 px-4">القسم</th>
-                <th className="py-3 px-4">الحالة</th>
+                <th className="py-3 px-4">متاح للشراء</th>
                 <th className="py-3 px-4">المنتجات</th>
                 <th className="py-3 px-4">الإجراءات</th>
               </tr>
@@ -619,6 +703,7 @@ export default function AdminStoreSectionsPage() {
                     <td className="py-3 px-4">
                       <SectionStatusBadge
                         isActive={sec.isActive}
+                        isVisible={sec.isVisible ?? sec.isActive}
                         isArchived={sec.isArchived}
                       />
                     </td>

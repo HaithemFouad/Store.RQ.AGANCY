@@ -7,7 +7,7 @@ export interface StoreCategory {
   slug: string;
   title: string;
   description: string;
-  imageUrl: string;
+  imageUrl?: string;
   badgeText: string;
   badgeIcon: string;
   badgeTone: CategoryBadgeTone;

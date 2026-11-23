@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { UserPageLayout } from "@/components/layout/UserPageLayout";
+import { SafeImage } from "@/components/store/SafeImage";
 import { USER_ROUTES } from "@/data/user-data";
 import {
   getCustomerMeApi,
@@ -15,6 +16,11 @@ import {
   removeCustomerFavoriteApi,
   type CustomerFavoriteItem,
 } from "@/lib/api/customer-favorites";
+import {
+  DEFAULT_PRODUCT_ICON,
+  resolveMaterialIconName,
+  resolveStoreAssetUrl,
+} from "@/lib/api/storefront";
 import type { DemoUser } from "@/types/store";
 
 type FulfillmentFilter = "all" | "automatic" | "manual";
@@ -379,10 +385,18 @@ export default function FavoritesPage() {
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-12 h-12 rounded-2xl bg-primary-container/15 border border-primary-container/30 flex items-center justify-center text-primary-container shrink-0">
-                      <span className="material-symbols-outlined text-[24px]">
-                        {item.logo || "inventory_2"}
-                      </span>
+                    <div className="w-12 h-12 rounded-2xl bg-primary-container/15 border border-primary-container/30 flex items-center justify-center text-primary-container shrink-0 overflow-hidden">
+                      <SafeImage
+                        src={resolveStoreAssetUrl(item.logo)}
+                        alt={item.name}
+                        width={48}
+                        height={48}
+                        fallbackIcon={resolveMaterialIconName(
+                          item.logo,
+                          DEFAULT_PRODUCT_ICON
+                        )}
+                        iconClassName="material-symbols-outlined text-[24px] text-primary-container"
+                      />
                     </div>
                     <div className="min-w-0">
                       <h3 className="font-headline-sm text-sm font-black text-on-surface truncate">

@@ -17,6 +17,7 @@ import {
   StoreSectionSchema,
 } from './schemas/store-section.schema';
 import { PublicStoreController } from './public-store.controller';
+import { StoreImagesController } from './store-images.controller';
 import { StoreProductsController } from './store-products.controller';
 import { StoreSectionsController } from './store-sections.controller';
 import { StoreService } from './store.service';
@@ -35,6 +36,7 @@ import { StoreService } from './store.service';
   ],
   controllers: [
     PublicStoreController,
+    StoreImagesController,
     StoreSectionsController,
     StoreProductsController,
   ],

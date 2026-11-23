@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { SafeImage } from "@/components/store/SafeImage";
 import { USER_ROUTES } from "@/data/user-data";
+import { resolveMaterialIconName } from "@/lib/api/storefront";
 import type { CustomerPaymentMethod } from "@/lib/types/payment-deposit";
 
 interface PaymentMethodHeaderProps {
@@ -65,15 +67,21 @@ export function PaymentMethodHeader({ method }: PaymentMethodHeaderProps) {
       <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-4">
           <div
-            className={`w-14 h-14 md:w-16 md:h-16 rounded-2xl flex items-center justify-center shrink-0 shadow-inner ${
+            className={`w-14 h-14 md:w-16 md:h-16 rounded-2xl flex items-center justify-center shrink-0 shadow-inner overflow-hidden ${
               method.accentColorClass
                 ? `border ${method.accentColorClass}`
                 : "bg-gradient-to-br from-primary-container/20 to-surface-container border border-primary-container/40 text-primary-container"
             }`}
           >
-            <span className="material-symbols-outlined text-[32px]">
-              {method.icon}
-            </span>
+            <SafeImage
+              src={method.imageUrl}
+              alt={method.name}
+              width={64}
+              height={64}
+              fallbackIcon={resolveMaterialIconName(method.icon, "payments")}
+              iconClassName="material-symbols-outlined text-[32px]"
+              className="w-full h-full object-cover"
+            />
           </div>
 
           <div>

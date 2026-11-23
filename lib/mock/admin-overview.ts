@@ -72,6 +72,20 @@ export const ADMIN_NAV_ITEMS: AdminNavItem[] = [
     enabled: true,
   },
   {
+    id: "banners",
+    label: "البانرات",
+    icon: "view_carousel",
+    href: "/admin/banners",
+    enabled: true,
+  },
+  {
+    id: "currencies",
+    label: "الأسعار الإضافية",
+    icon: "currency_exchange",
+    href: "/admin/currencies",
+    enabled: true,
+  },
+  {
     id: "provider",
     label: "مزودو الخدمات",
     icon: "hub",

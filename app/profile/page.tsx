@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import type { ChangeEvent, FormEvent } from "react";
 import { useEffect, useState } from "react";
 import { UserPageLayout } from "@/components/layout/UserPageLayout";
+import { SafeImage } from "@/components/store/SafeImage";
 import { DEMO_USER, USER_ROUTES } from "@/data/user-data";
 import {
   getCustomerMeApi,
@@ -237,17 +238,15 @@ export default function ProfilePage() {
           <div className="relative">
             <div className="w-28 h-28 rounded-full bg-surface-container-lowest p-1 border-2 border-primary-container shadow-[0_0_25px_rgba(255,196,0,0.25)] flex items-center justify-center">
               <div className="w-full h-full rounded-full bg-surface-container-high flex items-center justify-center text-primary-container overflow-hidden relative">
-                {avatarUrl ? (
-                  <img
-                    src={avatarUrl}
-                    alt={`${firstName} ${lastName}`.trim() || username}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <span className="material-symbols-outlined text-[56px]">
-                    person
-                  </span>
-                )}
+                <SafeImage
+                  src={avatarUrl}
+                  alt={`${firstName} ${lastName}`.trim() || username || "المستخدم"}
+                  width={112}
+                  height={112}
+                  fallbackIcon="person"
+                  iconClassName="material-symbols-outlined text-[56px]"
+                  className="w-full h-full object-cover"
+                />
                 {avatarUploading && (
                   <div className="absolute inset-0 bg-surface-container-lowest/75 flex items-center justify-center">
                     <span className="material-symbols-outlined text-[28px] animate-spin text-primary-container">

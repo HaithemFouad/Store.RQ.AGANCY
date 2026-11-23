@@ -37,7 +37,7 @@ export class PendingRegistration {
   @Prop({ type: String, required: true, trim: true })
   phone!: string;
 
-  @Prop({ type: String, default: 'USD', trim: true })
+  @Prop({ type: String, default: 'EGP', trim: true })
   currency!: string;
 
   @Prop({ type: String, default: '', trim: true })

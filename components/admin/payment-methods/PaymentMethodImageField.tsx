@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { SafeImage } from "@/components/store/SafeImage";
 import { validatePaymentMethodImageFile } from "@/lib/api/admin-payment-methods";
 
 interface PaymentMethodImageFieldProps {
@@ -70,18 +71,15 @@ export function PaymentMethodImageField({
       <div className="p-3 rounded-2xl bg-surface-container-high/70 border border-surface-container-highest flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-14 h-14 rounded-2xl bg-surface-container border border-surface-container-highest flex items-center justify-center overflow-hidden shrink-0">
-            {effectivePreviewUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={effectivePreviewUrl}
-                alt="معاينة صورة طريقة الدفع"
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <span className="material-symbols-outlined text-[26px] text-primary-container">
-                {fallbackIcon}
-              </span>
-            )}
+            <SafeImage
+              src={effectivePreviewUrl}
+              alt="معاينة صورة طريقة الدفع"
+              width={56}
+              height={56}
+              fallbackIcon={fallbackIcon}
+              iconClassName="material-symbols-outlined text-[26px] text-primary-container"
+              className="w-full h-full object-cover"
+            />
           </div>
 
           <div className="min-w-0">

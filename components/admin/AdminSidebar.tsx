@@ -3,7 +3,16 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useAdminShell } from "@/components/admin/AdminShellProvider";
 import { ADMIN_NAV_ITEMS } from "@/lib/mock/admin-overview";
+
+const BANNER_NAV_REQUIRED_PERMISSIONS = [
+  "content:store:view",
+  "content:store:manage",
+  "sub:store:banners",
+] as const;
+
+const CURRENCIES_NAV_PERMISSION = "sub:store:currencies";
 
 interface AdminSidebarProps {
   isOpenMobile: boolean;
@@ -19,6 +28,31 @@ export function AdminSidebar({
   onToggleCollapseDesktop,
 }: AdminSidebarProps) {
   const pathname = usePathname();
+  const { currentAdmin } = useAdminShell();
+
+  const canViewBannersNav = (() => {
+    if (!currentAdmin) return false;
+    if (currentAdmin.role.code === "SUPER_ADMIN") return true;
+    const granted = new Set(currentAdmin.role.permissionIds);
+    return BANNER_NAV_REQUIRED_PERMISSIONS.some((perm) => granted.has(perm));
+  })();
+
+  const canViewCurrenciesNav = (() => {
+    if (!currentAdmin) return false;
+    if (currentAdmin.role.code === "SUPER_ADMIN") return true;
+    const granted = new Set(currentAdmin.role.permissionIds);
+    return granted.has(CURRENCIES_NAV_PERMISSION);
+  })();
+
+  const visibleNavItems = ADMIN_NAV_ITEMS.filter((item) => {
+    if (item.id === "banners") {
+      return canViewBannersNav;
+    }
+    if (item.id === "currencies") {
+      return canViewCurrenciesNav;
+    }
+    return true;
+  });
 
   return (
     <>
@@ -99,8 +133,8 @@ export function AdminSidebar({
             aria-label="أقسام لوحة التحكم"
             className="px-3 py-space-sm space-y-1.5"
           >
-            {ADMIN_NAV_ITEMS.map((item) => {
-              const matchingHrefs = ADMIN_NAV_ITEMS.filter((nav) =>
+            {visibleNavItems.map((item) => {
+              const matchingHrefs = visibleNavItems.filter((nav) =>
                 nav.href === "/admin"
                   ? pathname === "/admin"
                   : pathname?.startsWith(nav.href)

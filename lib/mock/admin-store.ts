@@ -630,63 +630,6 @@ function persistAdminStore() {
   }
 }
 
-const SECTION_SLUG_TO_ADMIN_ID: Record<string, string> = {
-  "app-recharge": "voice-apps",
-  "voice-apps": "voice-apps",
-  games: "games",
-  "digital-cards": "digital-cards",
-  "data-and-telecom": "telecom-data",
-  "telecom-data": "telecom-data",
-  "vip-frames": "vip-frames",
-};
-
-const PRODUCT_SLUG_TO_ADMIN_ID: Record<string, string> = {
-  pubg: "pubg-global",
-  "pubg-mobile-global": "pubg-global",
-  "pubg-global": "pubg-global",
-  "free-fire": "free-fire",
-  saharah: "saharah-chat",
-  "saharah-chat": "saharah-chat",
-  likee: "likee-live",
-  "likee-live": "likee-live",
-  "google-play": "google-play-us",
-  "google-play-us": "google-play-us",
-  vodafone: "vodafone-cash-balance",
-  "vodafone-cash-balance": "vodafone-cash-balance",
-};
-
-export function isStoreSectionAvailable(sectionIdOrSlug: string): boolean {
-  hydrateAdminStore();
-  const key = sectionIdOrSlug.trim().toLowerCase();
-  const mappedId = SECTION_SLUG_TO_ADMIN_ID[key] ?? sectionIdOrSlug;
-  const sec = sectionsStore.find(
-    (s) => s.id === mappedId || s.id === sectionIdOrSlug
-  );
-  if (!sec) return true;
-  return Boolean(sec.isActive && !sec.isArchived);
-}
-
-export function isStoreProductAvailable(
-  productIdOrSlug: string,
-  sectionSlug?: string
-): boolean {
-  hydrateAdminStore();
-  if (sectionSlug && !isStoreSectionAvailable(sectionSlug)) {
-    return false;
-  }
-  const key = productIdOrSlug.trim().toLowerCase();
-  const mappedId = PRODUCT_SLUG_TO_ADMIN_ID[key] ?? productIdOrSlug;
-  const prod = productsStore.find(
-    (p) =>
-      p.id === mappedId ||
-      p.id === productIdOrSlug ||
-      p.sku?.toLowerCase() === key
-  );
-  if (!prod) return true;
-  if (!isStoreSectionAvailable(prod.sectionId)) return false;
-  return Boolean(prod.isActive && !prod.isArchived);
-}
-
 function syncSectionProductCounts(sectionId: string) {
   const sectionProducts = productsStore.filter(
     (p) => p.sectionId === sectionId && !p.isArchived

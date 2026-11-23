@@ -64,13 +64,17 @@ export async function fetchAdminProductsApi(): Promise<AdminProductsListResponse
 
 export async function toggleAdminProductStatusApi(
   productId: string,
-  isActive: boolean
+  isActive: boolean,
+  isVisible?: boolean
 ): Promise<StoreProduct> {
   const res = await adminProductsRequest<{ product: StoreProduct }>(
     `/admin/products/${encodeURIComponent(productId)}/status`,
     {
       method: "PATCH",
-      body: JSON.stringify({ isActive }),
+      body: JSON.stringify({
+        isActive,
+        ...(isVisible !== undefined ? { isVisible } : {}),
+      }),
     }
   );
   return res.product;
@@ -78,7 +82,7 @@ export async function toggleAdminProductStatusApi(
 
 export async function bulkUpdateAdminProductsApi(
   productIds: string[],
-  action: "activate" | "deactivate"
+  action: "activate" | "deactivate" | "show" | "hide"
 ): Promise<{ updatedCount: number }> {
   return adminProductsRequest<{ updatedCount: number }>(
     "/admin/products/bulk-status",
@@ -156,4 +160,33 @@ export async function updateAdminProductApi(
     }
   );
   return res.product;
+}
+
+export interface UploadStoreImageResponse {
+  thumbUrl: string;
+  fullUrl: string;
+}
+
+export async function uploadAdminStoreImageApi(
+  kind: "product" | "section",
+  file: File
+): Promise<UploadStoreImageResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("kind", kind);
+
+  const response = await adminFetch(
+    `/admin/store/images?kind=${encodeURIComponent(kind)}`,
+    {
+      method: "POST",
+      body: formData,
+    }
+  );
+
+  if (!response.ok) {
+    const message = await parseApiErrorMessage(response);
+    throw new AdminProductsApiError(message, response.status);
+  }
+
+  return (await response.json()) as UploadStoreImageResponse;
 }

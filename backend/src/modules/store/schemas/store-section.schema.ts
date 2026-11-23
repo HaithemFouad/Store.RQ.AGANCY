@@ -12,6 +12,15 @@ export class StoreSection {
   name!: string;
 
   @Prop({ type: String, default: '', trim: true })
+  nameEn!: string;
+
+  @Prop({ type: String, trim: true, lowercase: true })
+  slug?: string;
+
+  @Prop({ type: [String], default: [], index: true })
+  previousSlugs!: string[];
+
+  @Prop({ type: String, default: '', trim: true })
   description!: string;
 
   @Prop({ type: String, default: 'category', trim: true })
@@ -22,6 +31,9 @@ export class StoreSection {
 
   @Prop({ type: Boolean, default: true, index: true })
   isActive!: boolean;
+
+  @Prop({ type: Boolean, default: true, index: true })
+  isVisible!: boolean;
 
   @Prop({ type: Boolean, default: false, index: true })
   isArchived!: boolean;
@@ -37,4 +49,11 @@ export class StoreSection {
 }
 
 export const StoreSectionSchema = SchemaFactory.createForClass(StoreSection);
-StoreSectionSchema.index({ isActive: 1, isArchived: 1, order: 1, createdAt: 1 });
+StoreSectionSchema.index({ isVisible: 1, isArchived: 1, order: 1, createdAt: 1 });
+StoreSectionSchema.index(
+  { slug: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { slug: { $type: 'string', $gt: '' } },
+  },
+);

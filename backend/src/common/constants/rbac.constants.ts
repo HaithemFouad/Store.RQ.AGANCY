@@ -29,6 +29,8 @@ export const ALL_ADMIN_PERMISSION_IDS: readonly string[] = [
   'sub:store:sections',
   'sub:store:products',
   'sub:store:new',
+  'sub:store:banners',
+  'sub:store:currencies',
   'content:store:view',
   'content:store:manage',
   'content:store:pricing',

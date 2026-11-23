@@ -1,4 +1,4 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Param, Query } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import {
@@ -21,6 +21,15 @@ export class PublicStoreController {
     return { sections };
   }
 
+  @Get('sections/:slugOrId')
+  @ApiOperation({
+    summary:
+      'Resolve a public store section by canonical slug, previousSlugs, or legacy ObjectId',
+  })
+  async getSectionBySlugOrId(@Param('slugOrId') slugOrId: string) {
+    return this.storeService.getPublicSectionBySlugOrId(slugOrId);
+  }
+
   @Get('products')
   @ApiOperation({
     summary:
@@ -37,5 +46,14 @@ export class PublicStoreController {
   })
   async searchProducts(@Query() query: PublicProductSearchQueryDto) {
     return this.storeService.searchPublicProducts(query);
+  }
+
+  @Get('products/:id')
+  @ApiOperation({
+    summary: 'Get a single active store product by ID (public fields only)',
+  })
+  async getProductById(@Param('id') id: string) {
+    const product = await this.storeService.getPublicProductById(id);
+    return { product };
   }
 }

@@ -1,10 +1,21 @@
+import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import {
   BadRequestException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import type { Cache } from 'cache-manager';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { Model, trusted, Types } from 'mongoose';
+import {
+  deleteStoreImageVariants,
+  processAndStoreImage,
+} from '../../common/utils/image-upload.util';
+import {
+  generateUniqueSectionSlug,
+  validateSectionSlug,
+} from '../../common/utils/section-slug.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import {
   StoreProduct,
@@ -36,7 +47,9 @@ interface RequestContextMeta {
 }
 
 const PUBLIC_PRODUCT_SELECT =
-  '_id name nameEn description logo banner sectionId openingType pricingType fulfillment sellPrice currency order monthlySalesCount availability isAvailableForPurchase fields singlePrice packages servers createdAt';
+  '_id name nameEn description logo banner sectionId openingType pricingType fulfillment sellPrice currency order monthlySalesCount availability isAvailableForPurchase isActive isVisible isArchived fields singlePrice packages servers createdAt';
+const STOREFRONT_CACHE_VERSION_KEY = 'storefront:cache:version';
+const STOREFRONT_CACHE_TTL_MS = 120_000;
 
 @Injectable()
 export class StoreService {
@@ -48,7 +61,139 @@ export class StoreService {
     @InjectModel(ServiceProvider.name)
     private readonly providerModel: Model<ServiceProviderDocument>,
     private readonly auditLogsService: AuditLogsService,
+    @Inject(CACHE_MANAGER)
+    private readonly cacheManager: Cache,
   ) {}
+
+  private async getStorefrontCacheVersion(): Promise<number> {
+    const version = await this.cacheManager.get<number>(
+      STOREFRONT_CACHE_VERSION_KEY,
+    );
+    return typeof version === 'number' && version > 0 ? version : 1;
+  }
+
+  async invalidateStorefrontCache(): Promise<void> {
+    const current = await this.getStorefrontCacheVersion();
+    await this.cacheManager.set(
+      STOREFRONT_CACHE_VERSION_KEY,
+      current + 1,
+      0,
+    );
+  }
+
+  async uploadStoreImage(
+    kind: 'product' | 'section',
+    buffer: Buffer,
+    meta: RequestContextMeta,
+  ): Promise<{ thumbUrl: string; fullUrl: string }> {
+    const subDir = kind === 'product' ? 'products' : 'sections';
+    const urls = await processAndStoreImage({
+      buffer,
+      subDir,
+      maxSizeBytes: 5 * 1024 * 1024, // 5 MB
+      variants: [
+        { suffix: 'thumb', maxWidth: 300, maxHeight: 300, fit: 'inside', quality: 85 },
+        { suffix: 'full', maxWidth: 1000, maxHeight: 1000, fit: 'inside', quality: 85 },
+      ],
+    });
+
+    await this.auditLogsService.record({
+      actorId: meta.actorId,
+      actorEmail: meta.actorEmail,
+      module: 'store',
+      action: `store.${kind}.image_upload`,
+      summary: `رفع صورة ${kind === 'product' ? 'منتج' : 'قسم'} (${urls.full})`,
+      result: 'success',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+    });
+
+    return {
+      thumbUrl: urls.thumb,
+      fullUrl: urls.full,
+    };
+  }
+
+  private async deleteStoreImageIfUnreferenced(
+    publicUrl?: string | null,
+  ): Promise<void> {
+    if (!publicUrl || !publicUrl.startsWith('/uploads/')) {
+      return;
+    }
+
+    const variantBase = publicUrl.replace(/(-thumb|-full)\.webp$/, '');
+    const candidateUrls = Array.from(
+      new Set([
+        publicUrl,
+        `${variantBase}-thumb.webp`,
+        `${variantBase}-full.webp`,
+      ]),
+    );
+
+    const [sectionRefs, productLogoRefs, productBannerRefs] = await Promise.all([
+      this.sectionModel
+        .countDocuments({ icon: trusted({ $in: candidateUrls }) })
+        .exec(),
+      this.productModel
+        .countDocuments({ logo: trusted({ $in: candidateUrls }) })
+        .exec(),
+      this.productModel
+        .countDocuments({ banner: trusted({ $in: candidateUrls }) })
+        .exec(),
+    ]);
+
+    if (
+      sectionRefs === 0 &&
+      productLogoRefs === 0 &&
+      productBannerRefs === 0
+    ) {
+      deleteStoreImageVariants(publicUrl);
+    }
+  }
+
+  private resolveIsVisible(doc: {
+    isVisible?: unknown;
+    isActive?: unknown;
+  }): boolean {
+    if (typeof doc.isVisible === 'boolean') {
+      return doc.isVisible;
+    }
+    return Boolean(doc.isActive);
+  }
+
+  isPurchasable(
+    product: {
+      isActive?: unknown;
+      isVisible?: unknown;
+      isArchived?: unknown;
+      isAvailableForPurchase?: unknown;
+      availability?: unknown;
+    },
+    section?: {
+      isActive?: unknown;
+      isVisible?: unknown;
+      isArchived?: unknown;
+    } | null,
+  ): boolean {
+    const productVisible = this.resolveIsVisible(product);
+    if (!productVisible || Boolean(product.isArchived)) return false;
+    if (!Boolean(product.isActive)) return false;
+    if (product.isAvailableForPurchase === false) return false;
+    if (product.availability === 'unavailable') return false;
+
+    if (section) {
+      const sectionVisible = this.resolveIsVisible(section);
+      if (
+        !sectionVisible ||
+        Boolean(section.isArchived) ||
+        !Boolean(section.isActive)
+      ) {
+        return false;
+      }
+    }
+
+    return true;
+  }
 
   private serializeSection(
     doc: StoreSectionDocument,
@@ -57,16 +202,48 @@ export class StoreService {
     return {
       id: doc._id.toString(),
       name: doc.name,
+      nameEn: doc.nameEn || undefined,
+      slug: doc.slug || undefined,
+      previousSlugs: Array.isArray(doc.previousSlugs) ? doc.previousSlugs : [],
       description: doc.description || '',
       icon: doc.icon || 'category',
       order: doc.order ?? 0,
       isActive: Boolean(doc.isActive),
+      isVisible: this.resolveIsVisible(doc),
       isArchived: Boolean(doc.isArchived),
       badgeText: doc.badgeText || undefined,
       popularityPct: doc.popularityPct || 0,
       productsCount: counts?.total ?? 0,
       activeProductsCount: counts?.active ?? 0,
     };
+  }
+
+  private async collectTakenSectionSlugs(
+    excludeSectionId?: Types.ObjectId,
+  ): Promise<Set<string>> {
+    const filter: Record<string, unknown> = excludeSectionId
+      ? { _id: trusted({ $ne: excludeSectionId }) }
+      : {};
+    const docs = await this.sectionModel
+      .find(filter)
+      .select('slug previousSlugs')
+      .lean()
+      .exec();
+
+    const taken = new Set<string>();
+    for (const d of docs) {
+      if (typeof d.slug === 'string' && d.slug.trim()) {
+        taken.add(d.slug.trim().toLowerCase());
+      }
+      if (Array.isArray(d.previousSlugs)) {
+        for (const prev of d.previousSlugs) {
+          if (typeof prev === 'string' && prev.trim()) {
+            taken.add(prev.trim().toLowerCase());
+          }
+        }
+      }
+    }
+    return taken;
   }
 
   private serializeProduct(doc: StoreProductDocument) {
@@ -80,6 +257,7 @@ export class StoreService {
       logo: doc.logo || 'inventory_2',
       banner: doc.banner || undefined,
       isActive: Boolean(doc.isActive),
+      isVisible: this.resolveIsVisible(doc),
       isArchived: Boolean(doc.isArchived),
       order: doc.order ?? 0,
       openingType: doc.openingType || 'packages_page',
@@ -177,7 +355,14 @@ export class StoreService {
     };
   }
 
-  private serializePublicProduct(doc: Record<string, unknown>) {
+  private serializePublicProduct(
+    doc: Record<string, unknown>,
+    section?: {
+      isActive?: unknown;
+      isVisible?: unknown;
+      isArchived?: unknown;
+    } | null,
+  ) {
     const rawSinglePrice = doc.singlePrice as
       | { sellPrice?: number }
       | null
@@ -188,6 +373,23 @@ export class StoreService {
     const rawServers = Array.isArray(doc.servers)
       ? (doc.servers as Array<Record<string, unknown>>)
       : [];
+
+    const pickPublicField = (field: Record<string, unknown>) => ({
+      id: String(field.id || ''),
+      label: String(field.label || ''),
+      kind: String(field.kind || 'text'),
+      placeholder: field.placeholder ? String(field.placeholder) : '',
+      required: Boolean(field.required ?? false),
+      ...(typeof field.min === 'number' ? { min: field.min } : {}),
+      ...(typeof field.max === 'number' ? { max: field.max } : {}),
+      ...(field.validationPattern
+        ? { validationPattern: String(field.validationPattern) }
+        : {}),
+      ...(Array.isArray(field.options)
+        ? { options: field.options.map((o) => String(o)) }
+        : {}),
+      order: Number(field.order ?? 0),
+    });
 
     const pickPublicPackage = (pkg: Record<string, unknown>) => ({
       id: String(pkg.id || ''),
@@ -225,8 +427,13 @@ export class StoreService {
       currency: String(doc.currency || 'EGP'),
       monthlySalesCount: Number(doc.monthlySalesCount ?? 0),
       availability: String(doc.availability || 'available'),
+      isActive: Boolean(doc.isActive ?? true),
+      isVisible: this.resolveIsVisible(doc),
       isAvailableForPurchase: Boolean(doc.isAvailableForPurchase ?? true),
-      fields: Array.isArray(doc.fields) ? doc.fields : [],
+      isPurchasable: this.isPurchasable(doc, section),
+      fields: Array.isArray(doc.fields)
+        ? (doc.fields as Array<Record<string, unknown>>).map(pickPublicField)
+        : [],
       singlePrice: rawSinglePrice
         ? { sellPrice: Number(rawSinglePrice.sellPrice ?? 0) }
         : undefined,
@@ -242,32 +449,175 @@ export class StoreService {
 
   // ==================== SECTIONS ====================
 
+  private async loadSectionMapForProducts(
+    docs: Array<Record<string, unknown>>,
+  ): Promise<Map<string, Record<string, unknown>>> {
+    const sectionIds = Array.from(
+      new Set(
+        docs
+          .map((d) => String(d.sectionId || ''))
+          .filter((id) => Types.ObjectId.isValid(id)),
+      ),
+    ).map((id) => new Types.ObjectId(id));
+
+    if (sectionIds.length === 0) {
+      return new Map();
+    }
+
+    const sections = await this.sectionModel
+      .find({ _id: trusted({ $in: sectionIds }) })
+      .select('_id isActive isVisible isArchived')
+      .lean()
+      .exec();
+
+    return new Map(
+      sections.map((s) => [
+        String(s._id),
+        s as unknown as Record<string, unknown>,
+      ]),
+    );
+  }
+
   async listPublicSections() {
-    const [sections, activeProducts] = await Promise.all([
+    const version = await this.getStorefrontCacheVersion();
+    const cacheKey = `storefront:v${version}:sections`;
+    const cached =
+      await this.cacheManager.get<ReturnType<StoreService['serializeSection']>[]>(
+        cacheKey,
+      );
+    if (cached) {
+      return cached;
+    }
+
+    const [sections, nonArchivedProducts] = await Promise.all([
       this.sectionModel
-        .find({ isActive: true, isArchived: false })
+        .find({ isArchived: false })
         .sort({ order: 1, createdAt: 1 })
         .lean()
         .exec(),
       this.productModel
-        .find({ isActive: true, isArchived: false })
-        .select('sectionId')
+        .find({ isArchived: false })
+        .select('sectionId isActive isVisible')
         .lean()
         .exec(),
     ]);
 
-    const countMap = new Map<string, number>();
-    for (const p of activeProducts) {
-      countMap.set(p.sectionId, (countMap.get(p.sectionId) ?? 0) + 1);
+    const visibleSections = sections.filter((sec) =>
+      this.resolveIsVisible(sec as unknown as Record<string, unknown>),
+    );
+
+    const totalMap = new Map<string, number>();
+    const activeMap = new Map<string, number>();
+    for (const p of nonArchivedProducts) {
+      if (!this.resolveIsVisible(p as unknown as Record<string, unknown>)) {
+        continue;
+      }
+      totalMap.set(p.sectionId, (totalMap.get(p.sectionId) ?? 0) + 1);
+      if (p.isActive) {
+        activeMap.set(p.sectionId, (activeMap.get(p.sectionId) ?? 0) + 1);
+      }
     }
 
-    return sections.map((sec) => {
-      const activeCount = countMap.get(sec._id.toString()) ?? 0;
+    const result = visibleSections.map((sec) => {
+      const idStr = sec._id.toString();
       return this.serializeSection(sec as unknown as StoreSectionDocument, {
-        total: activeCount,
-        active: activeCount,
+        total: totalMap.get(idStr) ?? 0,
+        active: activeMap.get(idStr) ?? 0,
       });
     });
+
+    await this.cacheManager.set(cacheKey, result, STOREFRONT_CACHE_TTL_MS);
+    return result;
+  }
+
+  async getPublicSectionBySlugOrId(slugOrId: string) {
+    const rawParam = slugOrId?.trim() ?? '';
+    if (!rawParam) {
+      throw new NotFoundException('القسم غير موجود.');
+    }
+
+    const version = await this.getStorefrontCacheVersion();
+    const normalizedParam = rawParam.toLowerCase();
+    const cacheKey = `storefront:v${version}:section-resolve:${normalizedParam}`;
+    const cached = await this.cacheManager.get<{
+      section: ReturnType<StoreService['serializeSection']>;
+      canonicalSlug: string | null;
+      isCanonical: boolean;
+      matchedBy: 'slug' | 'previousSlug' | 'objectId';
+    }>(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
+    // 1. Exact match by current canonical slug
+    let doc = await this.sectionModel
+      .findOne({ slug: normalizedParam, isArchived: false })
+      .lean()
+      .exec();
+    let matchedBy: 'slug' | 'previousSlug' | 'objectId' = 'slug';
+
+    // 2. Exact match in previousSlugs
+    if (!doc) {
+      doc = await this.sectionModel
+        .findOne({ previousSlugs: normalizedParam, isArchived: false })
+        .lean()
+        .exec();
+      matchedBy = 'previousSlug';
+    }
+
+    // 3. Legacy fallback: exact match by MongoDB ObjectId
+    if (!doc && Types.ObjectId.isValid(rawParam)) {
+      doc = await this.sectionModel
+        .findOne({ _id: new Types.ObjectId(rawParam), isArchived: false })
+        .lean()
+        .exec();
+      matchedBy = 'objectId';
+    }
+
+    if (
+      !doc ||
+      !this.resolveIsVisible(doc as unknown as Record<string, unknown>)
+    ) {
+      throw new NotFoundException('القسم غير موجود.');
+    }
+
+    const idStr = doc._id.toString();
+    const sectionProducts = await this.productModel
+      .find({ sectionId: idStr, isArchived: false })
+      .select('isActive isVisible')
+      .lean()
+      .exec();
+
+    let total = 0;
+    let active = 0;
+    for (const p of sectionProducts) {
+      if (!this.resolveIsVisible(p as unknown as Record<string, unknown>)) {
+        continue;
+      }
+      total += 1;
+      if (p.isActive) {
+        active += 1;
+      }
+    }
+
+    const serialized = this.serializeSection(
+      doc as unknown as StoreSectionDocument,
+      { total, active },
+    );
+    const canonicalSlug = serialized.slug ?? null;
+    const isCanonical = canonicalSlug
+      ? matchedBy === 'slug' && normalizedParam === canonicalSlug
+      : matchedBy === 'objectId' && rawParam === idStr;
+
+    const result = {
+      section: serialized,
+      canonicalSlug,
+      isCanonical,
+      matchedBy,
+    };
+
+    await this.cacheManager.set(cacheKey, result, STOREFRONT_CACHE_TTL_MS);
+    return result;
   }
 
   async listPublicProducts(params: {
@@ -277,8 +627,11 @@ export class StoreService {
   }) {
     const limit = Math.min(Math.max(Number(params.limit) || 20, 1), 50);
     const filter: Record<string, unknown> = {
-      isActive: true,
       isArchived: false,
+      $or: [
+        { isVisible: true },
+        { isVisible: trusted({ $exists: false }), isActive: true },
+      ],
     };
 
     const sectionId = params.sectionId?.trim();
@@ -294,11 +647,22 @@ export class StoreService {
       if (!Types.ObjectId.isValid(cursor)) {
         throw new BadRequestException('مؤشر الصفحة (cursor) غير صالح.');
       }
-      filter._id = { $lt: new Types.ObjectId(cursor) };
+      filter._id = trusted({ $lt: new Types.ObjectId(cursor) });
+    }
+
+    const version = await this.getStorefrontCacheVersion();
+    const cacheKey = `storefront:v${version}:products:section=${sectionId || 'all'}:cursor=${cursor || 'first'}:limit=${limit}`;
+    const cached = await this.cacheManager.get<{
+      items: ReturnType<StoreService['serializePublicProduct']>[];
+      nextCursor: string | null;
+      hasMore: boolean;
+    }>(cacheKey);
+    if (cached) {
+      return cached;
     }
 
     const docs = await this.productModel
-      .find(filter)
+      .find(trusted(filter))
       .sort({ _id: -1 })
       .limit(limit + 1)
       .select(PUBLIC_PRODUCT_SELECT)
@@ -312,13 +676,65 @@ export class StoreService {
         ? String(sliced[sliced.length - 1]._id)
         : null;
 
-    return {
-      items: sliced.map((doc) =>
-        this.serializePublicProduct(doc as unknown as Record<string, unknown>),
-      ),
+    const sectionMap = await this.loadSectionMapForProducts(
+      sliced as unknown as Array<Record<string, unknown>>,
+    );
+
+    const result = {
+      items: sliced.map((doc) => {
+        const raw = doc as unknown as Record<string, unknown>;
+        const sec = sectionMap.get(String(raw.sectionId || ''));
+        return this.serializePublicProduct(raw, sec);
+      }),
       nextCursor,
       hasMore,
     };
+
+    await this.cacheManager.set(cacheKey, result, STOREFRONT_CACHE_TTL_MS);
+    return result;
+  }
+
+  async getPublicProductById(id: string) {
+    if (!Types.ObjectId.isValid(id)) {
+      throw new BadRequestException('معرف المنتج غير صالح.');
+    }
+
+    const version = await this.getStorefrontCacheVersion();
+    const cacheKey = `storefront:v${version}:product:${id}`;
+    const cached =
+      await this.cacheManager.get<
+        ReturnType<StoreService['serializePublicProduct']>
+      >(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
+    const doc = await this.productModel
+      .findOne(
+        trusted({
+          _id: new Types.ObjectId(id),
+          isArchived: false,
+          $or: [
+            { isVisible: true },
+            { isVisible: trusted({ $exists: false }), isActive: true },
+          ],
+        }),
+      )
+      .select(PUBLIC_PRODUCT_SELECT)
+      .lean()
+      .exec();
+    if (!doc) {
+      throw new NotFoundException('المنتج غير موجود.');
+    }
+
+    const raw = doc as unknown as Record<string, unknown>;
+    const sectionMap = await this.loadSectionMapForProducts([raw]);
+    const result = this.serializePublicProduct(
+      raw,
+      sectionMap.get(String(raw.sectionId || '')),
+    );
+    await this.cacheManager.set(cacheKey, result, STOREFRONT_CACHE_TTL_MS);
+    return result;
   }
 
   async searchPublicProducts(params: {
@@ -336,9 +752,16 @@ export class StoreService {
     const regex = new RegExp(escaped, 'i');
 
     const filter: Record<string, unknown> = {
-      isActive: true,
       isArchived: false,
-      $or: [{ name: regex }, { nameEn: regex }],
+      $and: [
+        {
+          $or: [
+            { isVisible: true },
+            { isVisible: trusted({ $exists: false }), isActive: true },
+          ],
+        },
+        { $or: [{ name: regex }, { nameEn: regex }] },
+      ],
     };
 
     const sectionId = params.sectionId?.trim();
@@ -350,17 +773,25 @@ export class StoreService {
     }
 
     const docs = await this.productModel
-      .find(filter)
+      .find(trusted(filter))
       .sort({ monthlySalesCount: -1, _id: -1 })
       .limit(limit)
       .select(PUBLIC_PRODUCT_SELECT)
       .lean()
       .exec();
 
+    const sectionMap = await this.loadSectionMapForProducts(
+      docs as unknown as Array<Record<string, unknown>>,
+    );
+
     return {
-      items: docs.map((doc) =>
-        this.serializePublicProduct(doc as unknown as Record<string, unknown>),
-      ),
+      items: docs.map((doc) => {
+        const raw = doc as unknown as Record<string, unknown>;
+        return this.serializePublicProduct(
+          raw,
+          sectionMap.get(String(raw.sectionId || '')),
+        );
+      }),
     };
   }
 
@@ -403,12 +834,12 @@ export class StoreService {
 
     const [total, active] = await Promise.all([
       this.productModel
-        .countDocuments({ sectionId: section._id.toString(), isArchived: { $ne: true } })
+        .countDocuments({ sectionId: section._id.toString(), isArchived: false })
         .exec(),
       this.productModel
         .countDocuments({
           sectionId: section._id.toString(),
-          isArchived: { $ne: true },
+          isArchived: false,
           isActive: true,
         })
         .exec(),
@@ -425,12 +856,40 @@ export class StoreService {
       .exec();
     const nextOrder = (maxOrderDoc?.order ?? 0) + 1;
 
+    const takenSlugs = await this.collectTakenSectionSlugs();
+    let finalSlug: string;
+
+    if (dto.slug !== undefined && dto.slug.trim() !== '') {
+      const requestedSlug = dto.slug.trim().toLowerCase();
+      const validation = validateSectionSlug(requestedSlug);
+      if (!validation.valid) {
+        throw new BadRequestException(validation.message);
+      }
+      if (takenSlugs.has(requestedSlug)) {
+        throw new BadRequestException(
+          `الرابط المختصر (${requestedSlug}) مستخدم بالفعل في قسم آخر.`,
+        );
+      }
+      finalSlug = requestedSlug;
+    } else {
+      const generated = generateUniqueSectionSlug({
+        nameEn: dto.nameEn,
+        fallbackIndex: nextOrder,
+        takenSlugs,
+      });
+      finalSlug = generated.slug;
+    }
+
     const created = await this.sectionModel.create({
       name: dto.name.trim(),
+      nameEn: dto.nameEn?.trim() ?? '',
+      slug: finalSlug,
+      previousSlugs: [],
       description: dto.description?.trim() ?? '',
       icon: dto.icon?.trim() || 'category',
       order: nextOrder,
       isActive: dto.isActive ?? true,
+      isVisible: dto.isVisible ?? true,
       isArchived: false,
       badgeText: dto.badgeText?.trim() ?? '',
     });
@@ -441,12 +900,13 @@ export class StoreService {
       module: 'store',
       action: 'store.section.create',
       entityId: created._id.toString(),
-      summary: `إنشاء قسم متجر جديد: ${created.name}`,
+      summary: `إنشاء قسم متجر جديد: ${created.name} (${finalSlug})`,
       result: 'success',
       ipAddress: meta.ipAddress,
       userAgent: meta.userAgent,
     });
 
+    await this.invalidateStorefrontCache();
     return this.serializeSection(created, { total: 0, active: 0 });
   }
 
@@ -463,14 +923,55 @@ export class StoreService {
       throw new NotFoundException('القسم غير موجود.');
     }
 
+    const previousIcon = section.icon;
+    const oldSlug = section.slug?.trim().toLowerCase() || '';
+
+    if (dto.slug !== undefined && dto.slug.trim() !== '') {
+      const nextSlug = dto.slug.trim().toLowerCase();
+      if (nextSlug !== oldSlug) {
+        const validation = validateSectionSlug(nextSlug);
+        if (!validation.valid) {
+          throw new BadRequestException(validation.message);
+        }
+        const takenByOthers = await this.collectTakenSectionSlugs(section._id);
+        if (takenByOthers.has(nextSlug)) {
+          throw new BadRequestException(
+            `الرابط المختصر (${nextSlug}) مستخدم بالفعل في قسم آخر أو ضمن الروابط السابقة لقسم آخر.`,
+          );
+        }
+
+        const prevSet = new Set(
+          Array.isArray(section.previousSlugs) ? section.previousSlugs : [],
+        );
+        if (oldSlug) {
+          prevSet.add(oldSlug);
+        }
+        prevSet.delete(nextSlug);
+
+        section.slug = nextSlug;
+        section.previousSlugs = Array.from(prevSet);
+      }
+    }
+
     if (dto.name !== undefined) section.name = dto.name.trim();
+    if (dto.nameEn !== undefined) section.nameEn = dto.nameEn.trim();
     if (dto.description !== undefined) section.description = dto.description.trim();
     if (dto.icon !== undefined) section.icon = dto.icon.trim() || 'category';
     if (dto.isActive !== undefined) section.isActive = dto.isActive;
+    if (dto.isVisible !== undefined) section.isVisible = dto.isVisible;
     if (dto.isArchived !== undefined) section.isArchived = dto.isArchived;
     if (dto.badgeText !== undefined) section.badgeText = dto.badgeText.trim();
 
     await section.save();
+
+    if (
+      dto.icon !== undefined &&
+      previousIcon &&
+      previousIcon.startsWith('/uploads/') &&
+      previousIcon !== section.icon
+    ) {
+      await this.deleteStoreImageIfUnreferenced(previousIcon);
+    }
 
     await this.auditLogsService.record({
       actorId: meta.actorId,
@@ -484,6 +985,7 @@ export class StoreService {
       userAgent: meta.userAgent,
     });
 
+    await this.invalidateStorefrontCache();
     return this.getSectionById(section._id.toString());
   }
 
@@ -515,10 +1017,15 @@ export class StoreService {
         ipAddress: meta.ipAddress,
         userAgent: meta.userAgent,
       });
+      await this.invalidateStorefrontCache();
       return { archived: true };
     }
 
+    const previousIcon = section.icon;
     await this.sectionModel.deleteOne({ _id: section._id }).exec();
+    if (previousIcon && previousIcon.startsWith('/uploads/')) {
+      await this.deleteStoreImageIfUnreferenced(previousIcon);
+    }
     await this.auditLogsService.record({
       actorId: meta.actorId,
       actorEmail: meta.actorEmail,
@@ -530,6 +1037,7 @@ export class StoreService {
       ipAddress: meta.ipAddress,
       userAgent: meta.userAgent,
     });
+    await this.invalidateStorefrontCache();
     return { archived: false };
   }
 
@@ -563,9 +1071,7 @@ export class StoreService {
   // ==================== PRODUCTS ====================
 
   async listProducts(sectionId?: string) {
-    const filter: Record<string, unknown> = {
-      isArchived: { $ne: true },
-    };
+    const filter: Record<string, unknown> = {};
     if (sectionId?.trim()) {
       filter.sectionId = sectionId.trim();
     }
@@ -629,6 +1135,7 @@ export class StoreService {
       logo: dto.logo?.trim() || 'inventory_2',
       banner: dto.banner?.trim() ?? '',
       isActive: dto.isActive ?? true,
+      isVisible: dto.isVisible ?? true,
       isArchived: false,
       order: nextOrder,
       openingType: dto.openingType,
@@ -674,6 +1181,7 @@ export class StoreService {
       userAgent: meta.userAgent,
     });
 
+    await this.invalidateStorefrontCache();
     return this.serializeProduct(created);
   }
 
@@ -690,6 +1198,9 @@ export class StoreService {
       throw new NotFoundException('المنتج غير موجود.');
     }
 
+    const previousLogo = product.logo;
+    const previousBanner = product.banner;
+
     if (dto.sectionId !== undefined) product.sectionId = dto.sectionId.trim();
     if (dto.name !== undefined) product.name = dto.name.trim();
     if (dto.nameEn !== undefined) product.nameEn = dto.nameEn.trim();
@@ -700,6 +1211,7 @@ export class StoreService {
       product.logo = dto.logo.trim() || 'inventory_2';
     if (dto.banner !== undefined) product.banner = dto.banner.trim();
     if (dto.isActive !== undefined) product.isActive = dto.isActive;
+    if (dto.isVisible !== undefined) product.isVisible = dto.isVisible;
     if (dto.isArchived !== undefined) product.isArchived = dto.isArchived;
     if (dto.openingType !== undefined) product.openingType = dto.openingType;
     if (dto.pricingType !== undefined) {
@@ -736,15 +1248,19 @@ export class StoreService {
 
     if (dto.fields !== undefined) {
       product.fields = dto.fields as unknown as Record<string, unknown>[];
+      product.markModified('fields');
     }
     if (dto.singlePrice !== undefined) {
       product.singlePrice = dto.singlePrice;
+      product.markModified('singlePrice');
     }
     if (dto.packages !== undefined) {
       product.packages = dto.packages as unknown as Record<string, unknown>[];
+      product.markModified('packages');
     }
     if (dto.servers !== undefined) {
       product.servers = dto.servers as unknown as Record<string, unknown>[];
+      product.markModified('servers');
     }
 
     const pricing = this.computeBasePricing({
@@ -765,6 +1281,26 @@ export class StoreService {
 
     await product.save();
 
+    if (
+      dto.logo !== undefined &&
+      previousLogo &&
+      previousLogo.startsWith('/uploads/') &&
+      previousLogo !== product.logo &&
+      previousLogo !== product.banner
+    ) {
+      await this.deleteStoreImageIfUnreferenced(previousLogo);
+    }
+
+    if (
+      dto.banner !== undefined &&
+      previousBanner &&
+      previousBanner.startsWith('/uploads/') &&
+      previousBanner !== product.banner &&
+      previousBanner !== product.logo
+    ) {
+      await this.deleteStoreImageIfUnreferenced(previousBanner);
+    }
+
     await this.auditLogsService.record({
       actorId: meta.actorId,
       actorEmail: meta.actorEmail,
@@ -777,6 +1313,7 @@ export class StoreService {
       userAgent: meta.userAgent,
     });
 
+    await this.invalidateStorefrontCache();
     return this.serializeProduct(product);
   }
 
@@ -793,7 +1330,12 @@ export class StoreService {
       throw new NotFoundException('المنتج غير موجود.');
     }
 
-    product.isActive = dto.isActive;
+    if (dto.isActive !== undefined) {
+      product.isActive = dto.isActive;
+    }
+    if (dto.isVisible !== undefined) {
+      product.isVisible = dto.isVisible;
+    }
     await product.save();
 
     await this.auditLogsService.record({
@@ -802,12 +1344,13 @@ export class StoreService {
       module: 'store',
       action: 'store.product.status',
       entityId: product._id.toString(),
-      summary: `${dto.isActive ? 'تفعيل' : 'إيقاف'} المنتج: ${product.name}`,
+      summary: `تحديث حالة/ظهور المنتج: ${product.name}`,
       result: 'success',
       ipAddress: meta.ipAddress,
       userAgent: meta.userAgent,
     });
 
+    await this.invalidateStorefrontCache();
     return this.serializeProduct(product);
   }
 
@@ -823,9 +1366,20 @@ export class StoreService {
       return { updatedCount: 0 };
     }
 
-    const isActive = dto.action === 'activate';
+    const updateSet: Record<string, boolean> =
+      dto.action === 'activate'
+        ? { isActive: true }
+        : dto.action === 'deactivate'
+          ? { isActive: false }
+          : dto.action === 'show'
+            ? { isVisible: true }
+            : { isVisible: false };
+
     const result = await this.productModel
-      .updateMany({ _id: { $in: validIds } }, { $set: { isActive } })
+      .updateMany(
+        { _id: trusted({ $in: validIds }) },
+        { $set: updateSet },
+      )
       .exec();
 
     await this.auditLogsService.record({
@@ -833,12 +1387,13 @@ export class StoreService {
       actorEmail: meta.actorEmail,
       module: 'store',
       action: 'store.product.bulk_status',
-      summary: `${isActive ? 'تفعيل' : 'إيقاف'} ${result.modifiedCount} منتجات بشكل جماعي.`,
+      summary: `تحديث جماعي (${dto.action}) لـ ${result.modifiedCount} منتجات.`,
       result: 'success',
       ipAddress: meta.ipAddress,
       userAgent: meta.userAgent,
     });
 
+    await this.invalidateStorefrontCache();
     return { updatedCount: result.modifiedCount ?? 0 };
   }
 
@@ -868,10 +1423,24 @@ export class StoreService {
         userAgent: meta.userAgent,
       });
 
+      await this.invalidateStorefrontCache();
       return { archived: true };
     }
 
+    const previousLogo = product.logo;
+    const previousBanner = product.banner;
     await this.productModel.deleteOne({ _id: product._id }).exec();
+
+    if (previousLogo && previousLogo.startsWith('/uploads/')) {
+      await this.deleteStoreImageIfUnreferenced(previousLogo);
+    }
+    if (
+      previousBanner &&
+      previousBanner.startsWith('/uploads/') &&
+      previousBanner !== previousLogo
+    ) {
+      await this.deleteStoreImageIfUnreferenced(previousBanner);
+    }
 
     await this.auditLogsService.record({
       actorId: meta.actorId,
@@ -885,6 +1454,7 @@ export class StoreService {
       userAgent: meta.userAgent,
     });
 
+    await this.invalidateStorefrontCache();
     return { archived: false };
   }
 }

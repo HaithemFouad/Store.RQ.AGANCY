@@ -4,8 +4,10 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import {
   fetchPublicProductsApi,
+  fetchPublicStoreBannersApi,
   fetchPublicStoreSectionsApi,
   searchPublicProductsApi,
+  type PublicStoreBanner,
   type PublicStoreProduct,
   type PublicStoreSection,
 } from "@/lib/api/storefront";
@@ -27,6 +29,14 @@ export function useStorefrontSections() {
   return useQuery<PublicStoreSection[]>({
     queryKey: ["storefront", "sections"],
     queryFn: ({ signal }) => fetchPublicStoreSectionsApi(signal),
+    staleTime: STOREFRONT_STALE_TIME_MS,
+  });
+}
+
+export function useStorefrontBanners() {
+  return useQuery<PublicStoreBanner[]>({
+    queryKey: ["storefront", "banners"],
+    queryFn: ({ signal }) => fetchPublicStoreBannersApi(signal),
     staleTime: STOREFRONT_STALE_TIME_MS,
   });
 }

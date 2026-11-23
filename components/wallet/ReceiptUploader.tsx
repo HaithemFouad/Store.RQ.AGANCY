@@ -2,6 +2,7 @@
 
 import type { ChangeEvent } from "react";
 import { useEffect, useState } from "react";
+import { SafeImage } from "@/components/store/SafeImage";
 
 interface ReceiptUploaderProps {
   file: File | null;
@@ -122,12 +123,17 @@ export function ReceiptUploader({
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div className="flex items-center gap-3 min-w-0">
               {previewUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={previewUrl}
-                  alt="معاينة إيصال التحويل"
-                  className="w-14 h-14 rounded-xl object-cover border border-tertiary/40 shrink-0"
-                />
+                <div className="w-14 h-14 rounded-xl overflow-hidden border border-tertiary/40 shrink-0 flex items-center justify-center bg-tertiary-container/20">
+                  <SafeImage
+                    src={previewUrl}
+                    alt="معاينة إيصال التحويل"
+                    width={56}
+                    height={56}
+                    fallbackIcon="description"
+                    iconClassName="material-symbols-outlined text-[24px] text-tertiary"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
               ) : (
                 <div className="w-12 h-12 rounded-xl bg-tertiary-container/20 text-tertiary flex items-center justify-center shrink-0">
                   <span className="material-symbols-outlined text-[24px]">

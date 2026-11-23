@@ -89,7 +89,7 @@ export class CustomerWalletController {
         totalWithdrawals: wallet?.totalWithdrawals ?? 0,
         totalSpending: wallet?.totalSpending ?? 0,
         status: wallet?.status ?? 'active',
-        currency: customer?.currency || 'EGP',
+        currency: 'EGP',
         lastTransactionAt: wallet?.lastTransactionAt ?? null,
       },
       transactions: transactions.map((tx) => ({

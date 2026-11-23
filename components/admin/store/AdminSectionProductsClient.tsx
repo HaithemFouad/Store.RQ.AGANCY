@@ -1,5 +1,6 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -10,6 +11,7 @@ import {
   PricingTypeBadge,
   SectionStatusBadge,
 } from "@/components/admin/store/StoreBadges";
+import { SafeImage } from "@/components/store/SafeImage";
 import { fetchAdminCategoryByIdApi } from "@/lib/api/admin-categories";
 import {
   bulkUpdateAdminProductsApi,
@@ -17,6 +19,10 @@ import {
   fetchAdminSectionProductsApi,
   toggleAdminProductStatusApi,
 } from "@/lib/api/admin-products";
+import {
+  resolveMaterialIconName,
+  resolveStoreAssetUrl,
+} from "@/lib/api/storefront";
 import type {
   ProductFulfillmentType,
   ProductOpeningType,
@@ -29,6 +35,7 @@ export function AdminSectionProductsClient({
 }: {
   sectionId: string;
 }) {
+  const queryClient = useQueryClient();
   const [section, setSection] = useState<StoreSection | null | undefined>(
     undefined
   );
@@ -39,9 +46,9 @@ export function AdminSectionProductsClient({
   );
 
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "hidden">(
-    "all"
-  );
+  const [statusFilter, setStatusFilter] = useState<
+    "all" | "available" | "unavailable" | "hidden" | "archived"
+  >("all");
   const [openingFilter, setOpeningFilter] = useState<
     "all" | ProductOpeningType
   >("all");
@@ -95,8 +102,25 @@ export function AdminSectionProductsClient({
   const filteredProducts = useMemo(() => {
     if (demoMode === "empty") return [];
     return products.filter((p) => {
-      if (statusFilter === "active" && !p.isActive) return false;
-      if (statusFilter === "hidden" && p.isActive) return false;
+      const visible = p.isVisible ?? p.isActive;
+      if (
+        statusFilter === "available" &&
+        (p.isArchived || !visible || !p.isActive)
+      ) {
+        return false;
+      }
+      if (
+        statusFilter === "unavailable" &&
+        (p.isArchived || !visible || p.isActive)
+      ) {
+        return false;
+      }
+      if (statusFilter === "hidden" && (p.isArchived || visible)) {
+        return false;
+      }
+      if (statusFilter === "archived" && !p.isArchived) {
+        return false;
+      }
       if (openingFilter !== "all" && p.openingType !== openingFilter) {
         return false;
       }
@@ -139,16 +163,27 @@ export function AdminSectionProductsClient({
     );
   };
 
-  const handleBulkAction = async (action: "activate" | "deactivate") => {
+  const handleBulkAction = async (
+    action: "activate" | "deactivate" | "show" | "hide"
+  ) => {
     if (selectedIds.length === 0) return;
     await bulkUpdateAdminProductsApi(selectedIds, action);
     setSelectedIds([]);
     await loadData();
+    await queryClient.invalidateQueries({ queryKey: ["storefront"] });
   };
 
   const handleToggleProduct = async (p: StoreProduct) => {
     await toggleAdminProductStatusApi(p.id, !p.isActive);
     await loadData();
+    await queryClient.invalidateQueries({ queryKey: ["storefront"] });
+  };
+
+  const handleToggleProductVisibility = async (p: StoreProduct) => {
+    const currentVisible = p.isVisible ?? p.isActive;
+    await toggleAdminProductStatusApi(p.id, p.isActive, !currentVisible);
+    await loadData();
+    await queryClient.invalidateQueries({ queryKey: ["storefront"] });
   };
 
   const handleConfirmDeleteOrArchive = async () => {
@@ -158,6 +193,7 @@ export function AdminSectionProductsClient({
       await deleteOrArchiveAdminProductApi(targetProduct.id);
       setTargetProduct(null);
       await loadData();
+      await queryClient.invalidateQueries({ queryKey: ["storefront"] });
     } finally {
       setSubmitting(false);
     }
@@ -165,8 +201,12 @@ export function AdminSectionProductsClient({
 
   const isLoadingView =
     loading || demoMode === "loading" || section === undefined;
-  const activeCount = products.filter((p) => p.isActive).length;
-  const hiddenCount = products.filter((p) => !p.isActive).length;
+  const activeCount = products.filter(
+    (p) => !p.isArchived && (p.isVisible ?? p.isActive) && p.isActive
+  ).length;
+  const hiddenCount = products.filter(
+    (p) => !p.isArchived && !(p.isVisible ?? p.isActive)
+  ).length;
 
   return (
     <div className="space-y-6">
@@ -260,13 +300,22 @@ export function AdminSectionProductsClient({
           <select
             value={statusFilter}
             onChange={(e) =>
-              setStatusFilter(e.target.value as "all" | "active" | "hidden")
+              setStatusFilter(
+                e.target.value as
+                  | "all"
+                  | "available"
+                  | "unavailable"
+                  | "hidden"
+                  | "archived"
+              )
             }
             className="h-10 px-3 rounded-xl bg-surface-container text-on-surface text-body-sm border border-surface-container-highest"
           >
-            <option value="all">حالة المنتج: الكل</option>
-            <option value="active">مفعل فقط</option>
-            <option value="hidden">مخفي / مسودة</option>
+            <option value="all">الكل</option>
+            <option value="available">متاح</option>
+            <option value="unavailable">غير متاح</option>
+            <option value="hidden">مخفي</option>
+            <option value="archived">مؤرشف</option>
           </select>
 
           <select
@@ -336,20 +385,34 @@ export function AdminSectionProductsClient({
           <p className="text-body-sm font-bold text-primary-container">
             تم تحديد {selectedIds.length} منتجات — تطبيق عمليات جماعية:
           </p>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => handleBulkAction("activate")}
               className="px-3 py-1.5 rounded-xl bg-tertiary/15 text-tertiary font-bold text-label-md cursor-pointer"
             >
-              تفعيل المحدد
+              تفعيل الشراء (متاح)
             </button>
             <button
               type="button"
               onClick={() => handleBulkAction("deactivate")}
+              className="px-3 py-1.5 rounded-xl bg-error-container/25 text-error font-bold text-label-md cursor-pointer"
+            >
+              إيقاف الشراء (غير متاح)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBulkAction("show")}
+              className="px-3 py-1.5 rounded-xl bg-surface-container-high text-on-surface font-bold text-label-md cursor-pointer"
+            >
+              إظهار للعملاء
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBulkAction("hide")}
               className="px-3 py-1.5 rounded-xl bg-surface-container-high text-primary-container font-bold text-label-md cursor-pointer"
             >
-              إخفاء / تعطيل المحدد
+              إخفاء عن العملاء
             </button>
             <button
               type="button"
@@ -411,7 +474,7 @@ export function AdminSectionProductsClient({
                 <th className="py-3 px-3">نوع التسعير</th>
                 <th className="py-3 px-3">طريقة التنفيذ</th>
                 <th className="py-3 px-3">الباقات / السيرفرات</th>
-                <th className="py-3 px-3">الحالة</th>
+                <th className="py-3 px-3">متاح للشراء</th>
                 <th className="py-3 px-3">الإجراءات</th>
               </tr>
             </thead>
@@ -439,10 +502,21 @@ export function AdminSectionProductsClient({
                     </td>
                     <td className="py-3 px-3">
                       <div className="flex items-center gap-2.5">
-                        <div className="w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center text-primary-container shrink-0">
-                          <span className="material-symbols-outlined text-[20px]">
-                            {product.logo || "inventory_2"}
-                          </span>
+                        <div className="w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center text-primary-container shrink-0 overflow-hidden">
+                          <SafeImage
+                            src={
+                              resolveStoreAssetUrl(product.banner) ||
+                              resolveStoreAssetUrl(product.logo)
+                            }
+                            alt={product.name}
+                            width={40}
+                            height={40}
+                            fallbackIcon={resolveMaterialIconName(
+                              product.logo,
+                              "inventory_2"
+                            )}
+                            iconClassName="material-symbols-outlined text-[20px] text-primary-container"
+                          />
                         </div>
                         <div>
                           <p className="font-bold text-on-surface">
@@ -467,23 +541,57 @@ export function AdminSectionProductsClient({
                       {countLabel}
                     </td>
                     <td className="py-3 px-3">
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={product.isActive}
-                        onClick={() => handleToggleProduct(product)}
-                        className={`w-10 h-5 rounded-full relative transition-colors cursor-pointer ${
-                          product.isActive
-                            ? "bg-tertiary"
-                            : "bg-surface-container-highest"
-                        }`}
-                      >
-                        <span
-                          className={`absolute top-0.5 w-4 h-4 rounded-full bg-surface-container-lowest transition-all ${
-                            product.isActive ? "left-0.5" : "right-0.5"
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          role="switch"
+                          title="متاح للشراء"
+                          aria-label={`متاح للشراء: ${product.name}`}
+                          aria-checked={product.isActive}
+                          onClick={() => handleToggleProduct(product)}
+                          className={`w-10 h-5 rounded-full relative transition-colors cursor-pointer shrink-0 ${
+                            product.isActive
+                              ? "bg-tertiary"
+                              : "bg-surface-container-highest"
                           }`}
+                        >
+                          <span
+                            className={`absolute top-0.5 w-4 h-4 rounded-full bg-surface-container-lowest transition-all ${
+                              product.isActive ? "left-0.5" : "right-0.5"
+                            }`}
+                          />
+                        </button>
+                        <SectionStatusBadge
+                          isActive={product.isActive}
+                          isVisible={product.isVisible ?? product.isActive}
+                          isArchived={product.isArchived}
                         />
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleProductVisibility(product)}
+                          title={
+                            (product.isVisible ?? product.isActive)
+                              ? "إخفاء عن العملاء"
+                              : "إظهار للعملاء"
+                          }
+                          aria-label={
+                            (product.isVisible ?? product.isActive)
+                              ? `إخفاء ${product.name} عن العملاء`
+                              : `إظهار ${product.name} للعملاء`
+                          }
+                          className={`p-1 rounded-lg transition-colors cursor-pointer ${
+                            (product.isVisible ?? product.isActive)
+                              ? "bg-surface-container-high text-secondary hover:text-on-surface"
+                              : "bg-primary-container/20 text-primary-container"
+                          }`}
+                        >
+                          <span className="material-symbols-outlined text-[15px]">
+                            {(product.isVisible ?? product.isActive)
+                              ? "visibility"
+                              : "visibility_off"}
+                          </span>
+                        </button>
+                      </div>
                     </td>
                     <td className="py-3 px-3">
                       <div className="flex items-center gap-1.5">
@@ -524,10 +632,21 @@ export function AdminSectionProductsClient({
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center text-primary-container shrink-0">
-                    <span className="material-symbols-outlined">
-                      {product.logo || "inventory_2"}
-                    </span>
+                  <div className="w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center text-primary-container shrink-0 overflow-hidden">
+                    <SafeImage
+                      src={
+                        resolveStoreAssetUrl(product.banner) ||
+                        resolveStoreAssetUrl(product.logo)
+                      }
+                      alt={product.name}
+                      width={40}
+                      height={40}
+                      fallbackIcon={resolveMaterialIconName(
+                        product.logo,
+                        "inventory_2"
+                      )}
+                      iconClassName="material-symbols-outlined text-[20px] text-primary-container"
+                    />
                   </div>
                   <div className="min-w-0">
                     <h3 className="font-bold text-body-md text-on-surface truncate">
@@ -536,23 +655,32 @@ export function AdminSectionProductsClient({
                     <p className="text-[11px] text-secondary">{product.sku}</p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={product.isActive}
-                  onClick={() => handleToggleProduct(product)}
-                  className={`w-10 h-5 rounded-full relative transition-colors cursor-pointer shrink-0 ${
-                    product.isActive
-                      ? "bg-tertiary"
-                      : "bg-surface-container-highest"
-                  }`}
-                >
-                  <span
-                    className={`absolute top-0.5 w-4 h-4 rounded-full bg-surface-container-lowest transition-all ${
-                      product.isActive ? "left-0.5" : "right-0.5"
-                    }`}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <SectionStatusBadge
+                    isActive={product.isActive}
+                    isVisible={product.isVisible ?? product.isActive}
+                    isArchived={product.isArchived}
                   />
-                </button>
+                  <button
+                    type="button"
+                    role="switch"
+                    title="متاح للشراء"
+                    aria-label={`متاح للشراء: ${product.name}`}
+                    aria-checked={product.isActive}
+                    onClick={() => handleToggleProduct(product)}
+                    className={`w-10 h-5 rounded-full relative transition-colors cursor-pointer shrink-0 ${
+                      product.isActive
+                        ? "bg-tertiary"
+                        : "bg-surface-container-highest"
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-0.5 w-4 h-4 rounded-full bg-surface-container-lowest transition-all ${
+                        product.isActive ? "left-0.5" : "right-0.5"
+                      }`}
+                    />
+                  </button>
+                </div>
               </div>
               <div className="flex flex-wrap gap-1.5">
                 <OpeningTypeBadge type={product.openingType} />

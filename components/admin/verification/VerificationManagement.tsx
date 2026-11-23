@@ -2,11 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AdminPageSkeleton } from "@/components/admin/AdminStateFeedback";
+import { SafeImage } from "@/components/store/SafeImage";
 import {
   AdminCustomersApiError,
   fetchAdminKycRequestsApi,
   reviewAdminKycRequestApi,
 } from "@/lib/api/admin-customers";
+import { resolveStoreAssetUrl } from "@/lib/api/storefront";
 import type { CustomerKycRequest } from "@/lib/types/customers";
 
 type KycStatus = CustomerKycRequest["status"];
@@ -384,12 +386,16 @@ export function VerificationManagement() {
                   الوجه الأمامي للوثيقة الرسمية
                 </span>
                 {selected.frontImageUrl ? (
-                  /* eslint-disable-next-line @next/next/no-img-element */
-                  <img
-                    src={selected.frontImageUrl}
-                    alt="الوثيقة الرسمية"
-                    className="w-full rounded-xl border border-white/10"
-                  />
+                  <div className="flex items-center justify-center rounded-xl overflow-hidden bg-surface-container min-h-[160px]">
+                    <SafeImage
+                      src={resolveStoreAssetUrl(selected.frontImageUrl) || selected.frontImageUrl}
+                      alt="الوثيقة الرسمية"
+                      width={480}
+                      height={320}
+                      fallbackIcon="badge"
+                      className="w-full h-auto rounded-xl border border-white/10 object-contain"
+                    />
+                  </div>
                 ) : (
                   <div className="p-6 rounded-xl bg-surface-container text-center text-xs text-secondary">
                     لا توجد صورة مرفقة للوثيقة
@@ -402,12 +408,16 @@ export function VerificationManagement() {
                   صورة التحقق الحي (Selfie مع الوثيقة)
                 </span>
                 {selected.selfieImageUrl ? (
-                  /* eslint-disable-next-line @next/next/no-img-element */
-                  <img
-                    src={selected.selfieImageUrl}
-                    alt="التحقق الحي"
-                    className="w-full rounded-xl border border-white/10"
-                  />
+                  <div className="flex items-center justify-center rounded-xl overflow-hidden bg-surface-container min-h-[160px]">
+                    <SafeImage
+                      src={resolveStoreAssetUrl(selected.selfieImageUrl) || selected.selfieImageUrl}
+                      alt="التحقق الحي"
+                      width={480}
+                      height={320}
+                      fallbackIcon="account_box"
+                      className="w-full h-auto rounded-xl border border-white/10 object-contain"
+                    />
+                  </div>
                 ) : (
                   <div className="p-6 rounded-xl bg-surface-container text-center text-xs text-secondary">
                     لا توجد صورة تحقق حي مرفقة

@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useAdminShell } from "@/components/admin/AdminShellProvider";
 import { AdminPageSkeleton } from "@/components/admin/AdminStateFeedback";
+import { SafeImage } from "@/components/store/SafeImage";
 import {
   AdminDepositsApiError,
   approveAdminDepositApi,
@@ -2149,8 +2150,7 @@ function DepositsDashboard({
                             transform: `translate(${panOffset.x}px, ${panOffset.y}px) scale(${zoomScale})`,
                           }}
                         >
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
+                          <SafeImage
                             src={
                               showElaOverlay &&
                               unifiedReport?.forensics.compression
@@ -2160,6 +2160,9 @@ function DepositsDashboard({
                                 : selected.proof
                             }
                             alt={`إثبات التحويل ${selected.id}`}
+                            width={800}
+                            height={600}
+                            fallbackIcon="receipt_long"
                             className="max-h-[390px] w-auto object-contain select-none"
                           />
                         </div>
@@ -2639,13 +2642,16 @@ function DepositsDashboard({
           >
             إغلاق المعاينة الكاملة ✕
           </button>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={selected.proof}
-            alt="معاينة الإيصال الكاملة"
-            className="max-h-[90vh] max-w-[92vw] object-contain rounded-2xl"
-            onClick={(e) => e.stopPropagation()}
-          />
+          <div onClick={(e) => e.stopPropagation()}>
+            <SafeImage
+              src={selected.proof}
+              alt="معاينة الإيصال الكاملة"
+              width={1200}
+              height={900}
+              fallbackIcon="receipt_long"
+              className="max-h-[90vh] max-w-[92vw] w-auto h-auto object-contain rounded-2xl"
+            />
+          </div>
         </div>
       )}
 

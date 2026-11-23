@@ -65,32 +65,43 @@ export function CategoriesSection({
         )}
       </div>
 
-      {/* Lightweight Frontend Feedback Notice when a category card is clicked */}
+      {/* Unavailable Section Popup Modal */}
       {selectedCategoryTitle && (
         <div
-          role="status"
-          className="w-full rounded-xl bg-surface-container-high px-space-md py-space-sm flex items-center justify-between gap-space-sm border border-primary-container/30 shadow-md"
+          role="dialog"
+          aria-modal="true"
+          aria-label="القسم غير متاح حالياً"
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onDismissNotice();
+          }}
         >
-          <div className="flex items-center gap-space-sm">
-            <span className="material-symbols-outlined text-primary-container text-[20px]">
-              info
-            </span>
-            <span className="font-body-md text-body-md text-on-surface">
-              تم اختيار قسم{" "}
-              <strong className="text-primary-container">
-                {selectedCategoryTitle}
-              </strong>{" "}
-              — سيتم ربط صفحة القسم التفصيلية في المرحلة القادمة.
-            </span>
+          <div className="w-full max-w-sm rounded-3xl bg-surface-container border border-secondary-container/40 p-6 text-center shadow-2xl space-y-4">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-error-container/25 border border-error/30 text-error flex items-center justify-center">
+              <span className="material-symbols-outlined text-[32px]">
+                block
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="font-headline-md text-lg font-extrabold text-on-surface">
+                القسم غير متاح حالياً
+              </h3>
+              <p className="text-xs md:text-sm text-on-surface-variant leading-relaxed">
+                عفواً، قسم{" "}
+                <strong className="text-primary-container">
+                  {selectedCategoryTitle}
+                </strong>{" "}
+                غير متاح حالياً. يرجى المحاولة في وقت لاحق.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onDismissNotice}
+              className="w-full py-2.5 rounded-xl bg-primary-container text-on-primary-container font-headline-md text-sm font-bold hover:brightness-110 transition-all cursor-pointer"
+            >
+              حسناً
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onDismissNotice}
-            aria-label="إغلاق الإشعار"
-            className="text-on-surface-variant hover:text-on-surface flex items-center justify-center p-1 cursor-pointer"
-          >
-            <span className="material-symbols-outlined text-[18px]">close</span>
-          </button>
         </div>
       )}
 

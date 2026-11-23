@@ -1,18 +1,26 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { FieldBuilder } from "@/components/admin/store/FieldBuilder";
 import { PricingEditor } from "@/components/admin/store/PricingEditor";
 import { PurchaseModalPreview } from "@/components/admin/store/PurchaseModalPreview";
+import { SafeImage } from "@/components/store/SafeImage";
 import { fetchAdminCategoriesApi } from "@/lib/api/admin-categories";
 import {
   AdminProductsApiError,
   createAdminProductApi,
   updateAdminProductApi,
+  uploadAdminStoreImageApi,
 } from "@/lib/api/admin-products";
 import { fetchAdminProvidersApi } from "@/lib/api/admin-providers";
+import {
+  DEFAULT_PRODUCT_ICON,
+  resolveMaterialIconName,
+  resolveStoreAssetUrl,
+} from "@/lib/api/storefront";
 import type {
   ProviderExternalProduct,
   ServiceProvider,
@@ -33,6 +41,54 @@ interface ProductFormProps {
   defaultSectionId?: string;
   initialProduct?: StoreProduct;
   prefillFromProvider?: boolean;
+}
+
+const MAX_STORE_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_STORE_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+]);
+const VALID_PRODUCT_UPLOAD_REGEX =
+  /^\/uploads\/(products|sections)\/[a-f0-9-]+(-thumb|-full)?\.webp$/;
+
+const PRODUCT_ICON_OPTIONS = [
+  { icon: "sports_esports", label: "ألعاب" },
+  { icon: "redeem", label: "بطاقات" },
+  { icon: "graphic_eq", label: "تطبيقات" },
+  { icon: "cell_tower", label: "اتصالات" },
+  { icon: "inventory_2", label: "منتج عام" },
+];
+
+function sanitizeInitialProductLogo(raw?: string | null): string {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return DEFAULT_PRODUCT_ICON;
+  if (VALID_PRODUCT_UPLOAD_REGEX.test(trimmed)) return trimmed;
+  if (/^[a-z][a-z0-9_]{1,40}$/.test(trimmed)) return trimmed;
+  return DEFAULT_PRODUCT_ICON;
+}
+
+function hadInvalidStoredProductImage(product?: StoreProduct): boolean {
+  if (!product) return false;
+  const rawLogo = product.logo?.trim() ?? "";
+  if (
+    rawLogo &&
+    !VALID_PRODUCT_UPLOAD_REGEX.test(rawLogo) &&
+    !/^[a-z][a-z0-9_]{1,40}$/.test(rawLogo)
+  ) {
+    return true;
+  }
+  const rawBanner = product.banner?.trim() ?? "";
+  if (rawBanner && !VALID_PRODUCT_UPLOAD_REGEX.test(rawBanner)) {
+    return true;
+  }
+  return false;
+}
+
+function sanitizeInitialProductBanner(raw?: string | null): string {
+  const trimmed = raw?.trim() ?? "";
+  if (VALID_PRODUCT_UPLOAD_REGEX.test(trimmed)) return trimmed;
+  return "";
 }
 
 const DEFAULT_SERVERS: ProductServer[] = [
@@ -62,6 +118,7 @@ export function ProductForm({
   prefillFromProvider = false,
 }: ProductFormProps) {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const [importedBanner, setImportedBanner] = useState<string | null>(null);
   const [sections, setSections] = useState<StoreSection[]>([]);
   const [providers, setProviders] = useState<ServiceProvider[]>([]);
@@ -82,8 +139,21 @@ export function ProductForm({
   const [description, setDescription] = useState(
     initialProduct?.description ?? ""
   );
-  const [logo, setLogo] = useState(initialProduct?.logo ?? "sports_esports");
+  const [logo, setLogo] = useState(
+    sanitizeInitialProductLogo(initialProduct?.logo)
+  );
+  const [banner, setBanner] = useState(
+    sanitizeInitialProductBanner(initialProduct?.banner)
+  );
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [imageUploadError, setImageUploadError] = useState<string | null>(null);
+  const [sanitizedImageNotice, setSanitizedImageNotice] = useState<boolean>(() =>
+    hadInvalidStoredProductImage(initialProduct)
+  );
   const [isActive, setIsActive] = useState(initialProduct?.isActive ?? true);
+  const [isVisible, setIsVisible] = useState(
+    initialProduct?.isVisible ?? initialProduct?.isActive ?? true
+  );
 
   // Opening Type & Packages Mode
   const [openingType, setOpeningType] = useState<ProductOpeningType>(
@@ -241,10 +311,52 @@ export function ProductForm({
     if (formError) setFormError(null);
   };
 
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const isUploadedLogo = VALID_PRODUCT_UPLOAD_REGEX.test(logo);
+  const resolvedLogoPreviewUrl = isUploadedLogo
+    ? resolveStoreAssetUrl(logo)
+    : undefined;
+
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
-    setLogo(URL.createObjectURL(file));
+
+    if (!ALLOWED_STORE_IMAGE_MIMES.has(file.type)) {
+      setImageUploadError(
+        "صيغة الصورة غير مدعومة. الصيغ المسموحة فقط: PNG, JPEG, WEBP."
+      );
+      return;
+    }
+    if (file.size > MAX_STORE_IMAGE_BYTES) {
+      setImageUploadError(
+        "حجم الصورة يتجاوز الحد الأقصى المسموح به (5 ميجابايت)."
+      );
+      return;
+    }
+
+    setImageUploadError(null);
+    setUploadingImage(true);
+    try {
+      const uploaded = await uploadAdminStoreImageApi("product", file);
+      setLogo(uploaded.fullUrl);
+      setBanner(uploaded.thumbUrl);
+      markDirty();
+    } catch (err) {
+      setImageUploadError(
+        err instanceof Error && err.message
+          ? err.message
+          : "تعذر رفع صورة المنتج."
+      );
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
+  const handleRemoveUploadedLogo = () => {
+    setLogo(DEFAULT_PRODUCT_ICON);
+    setBanner("");
+    setImageUploadError(null);
+    setSanitizedImageNotice(false);
     markDirty();
   };
 
@@ -303,7 +415,10 @@ export function ProductForm({
     return null;
   };
 
-  const handleSave = async (publishActive: boolean) => {
+  const handleSave = async (
+    publishActive: boolean,
+    publishVisible: boolean = isVisible
+  ) => {
     const err = validateForm();
     if (err) {
       setFormError(err);
@@ -320,7 +435,9 @@ export function ProductForm({
         description:
           description.trim() || `شحن وتوفير ${name.trim()} بأفضل سعر.`,
         logo: logo.trim() || "inventory_2",
+        banner: isUploadedLogo ? banner.trim() || logo.trim() : "",
         isActive: publishActive,
+        isVisible: publishVisible,
         openingType,
         pricingType: (openingType === "server_first"
           ? "packages"
@@ -357,6 +474,7 @@ export function ProductForm({
         });
       }
 
+      await queryClient.invalidateQueries({ queryKey: ["storefront"] });
       setIsDirty(false);
       router.push(`/admin/store/${selectedSectionId}`);
     } catch (err) {
@@ -805,48 +923,150 @@ export function ProductForm({
           {/* 5. Image, Description & Status */}
           <section className="p-5 rounded-2xl bg-surface-container-low border border-surface-container-highest/60 space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-label-md font-bold text-on-surface mb-1.5">
-                  رابط الصورة أو اسم الأيقونة
+              <div className="md:col-span-2 space-y-2.5">
+                <label className="block text-label-md font-bold text-on-surface">
+                  صورة المنتج أو الأيقونة
                 </label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    dir="ltr"
-                    value={logo}
-                    onChange={(e) => {
-                      setLogo(e.target.value);
-                      markDirty();
-                    }}
-                    placeholder="/images/product.png أو sports_esports"
-                    className="flex-1 h-11 px-3.5 rounded-xl bg-surface-container text-on-surface border border-surface-container-highest text-body-sm"
-                  />
-                  <label className="h-11 px-3 rounded-xl bg-surface-container-high text-on-surface text-label-md font-bold flex items-center cursor-pointer shrink-0">
-                    رفع
+
+                {sanitizedImageNotice && (
+                  <div className="p-2.5 rounded-xl bg-primary-container/15 border border-primary-container/35 text-primary-container text-xs font-bold flex items-center gap-2">
+                    <span className="material-symbols-outlined text-[16px]">
+                      info
+                    </span>
+                    <span>
+                      تم استبدال رابط صورة قديم غير صالح بالأيقونة الافتراضية ({DEFAULT_PRODUCT_ICON}). يمكنك رفع صورة جديدة أو حفظ المنتج كما هو.
+                    </span>
+                  </div>
+                )}
+
+                {imageUploadError && (
+                  <div className="p-2.5 rounded-xl bg-error-container/30 border border-error/40 text-error text-xs font-bold">
+                    {imageUploadError}
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                  <label className="flex-1 flex items-center justify-between gap-3 p-3.5 rounded-xl bg-surface-container border border-dashed border-outline-variant/60 cursor-pointer hover:border-primary-container/60">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-12 h-12 rounded-xl bg-surface-container-high flex items-center justify-center shrink-0 overflow-hidden border border-surface-container-highest">
+                        <SafeImage
+                          src={resolvedLogoPreviewUrl}
+                          alt={name || "معاينة صورة المنتج"}
+                          width={48}
+                          height={48}
+                          fallbackIcon={resolveMaterialIconName(
+                            logo,
+                            "inventory_2"
+                          )}
+                          iconClassName="material-symbols-outlined text-primary-container text-[24px]"
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-label-md font-bold text-on-surface truncate">
+                          {uploadingImage
+                            ? "جاري رفع ومعالجة صورة المنتج..."
+                            : isUploadedLogo
+                              ? "تم رفع صورة المنتج بنجاح"
+                              : "رفع صورة مخصصة للمنتج (PNG, JPG, WEBP)"}
+                        </p>
+                        <p className="text-[11px] text-secondary truncate" dir={isUploadedLogo ? "ltr" : "rtl"}>
+                          {isUploadedLogo
+                            ? logo
+                            : "حد أقصى 5MB — يتم توليد نسخة مصغرة (300px) وكاملة (1000px) بصيغة WebP"}
+                        </p>
+                      </div>
+                    </div>
                     <input
                       type="file"
-                      accept="image/*"
+                      accept="image/png,image/jpeg,image/webp"
+                      disabled={uploadingImage || saving}
                       onChange={handleLogoUpload}
                       className="sr-only"
                     />
+                    <span className="px-3 py-1.5 rounded-lg bg-surface-container-high text-on-surface text-xs font-bold shrink-0">
+                      {uploadingImage
+                        ? "جاري الرفع..."
+                        : isUploadedLogo
+                          ? "تغيير الصورة"
+                          : "اختر ملف"}
+                    </span>
                   </label>
+
+                  {isUploadedLogo && (
+                    <button
+                      type="button"
+                      onClick={handleRemoveUploadedLogo}
+                      className="px-3.5 py-2.5 rounded-xl bg-surface-container text-error hover:bg-error-container/20 border border-error/30 text-xs font-bold cursor-pointer shrink-0"
+                    >
+                      إزالة الصورة
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap pt-1">
+                  <span className="text-[11px] text-secondary">
+                    أو اختر أيقونة افتراضية:
+                  </span>
+                  {PRODUCT_ICON_OPTIONS.map((opt) => {
+                    const selected = logo === opt.icon;
+                    return (
+                      <button
+                        key={opt.icon}
+                        type="button"
+                        onClick={() => {
+                          setLogo(opt.icon);
+                          setBanner("");
+                          setImageUploadError(null);
+                          markDirty();
+                        }}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                          selected
+                            ? "bg-primary-container/15 border-primary-container text-primary-container"
+                            : "bg-surface-container border-surface-container-highest text-secondary hover:text-on-surface"
+                        }`}
+                      >
+                        <span className="material-symbols-outlined text-[15px]">
+                          {opt.icon}
+                        </span>
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
               <div>
                 <label className="block text-label-md font-bold text-on-surface mb-1.5">
-                  حالة المنتج في المتجر
+                  متاح للشراء وظهور المنتج
                 </label>
                 <select
-                  value={isActive ? "active" : "draft"}
+                  value={
+                    !isVisible
+                      ? "hidden"
+                      : isActive
+                        ? "available"
+                        : "unavailable"
+                  }
                   onChange={(e) => {
-                    setIsActive(e.target.value === "active");
+                    const val = e.target.value;
+                    if (val === "available") {
+                      setIsVisible(true);
+                      setIsActive(true);
+                    } else if (val === "unavailable") {
+                      setIsVisible(true);
+                      setIsActive(false);
+                    } else {
+                      setIsVisible(false);
+                    }
                     markDirty();
                   }}
                   className="w-full h-11 px-3.5 rounded-xl bg-surface-container text-on-surface border border-surface-container-highest"
                 >
-                  <option value="active">متوفر ونشط للعملاء</option>
-                  <option value="draft">مسودة / مخفي مؤقتاً</option>
+                  <option value="available">متاح للشراء (ظاهر للعملاء)</option>
+                  <option value="unavailable">
+                    غير متاح للشراء (ظاهر كـ غير متاح)
+                  </option>
+                  <option value="hidden">مخفي / مسودة (إخفاء عن العملاء)</option>
                 </select>
               </div>
 
@@ -896,15 +1116,15 @@ export function ProductForm({
               <button
                 type="button"
                 disabled={saving}
-                onClick={() => handleSave(false)}
+                onClick={() => handleSave(isActive, false)}
                 className="px-5 py-2.5 rounded-xl bg-surface-container text-on-surface border border-surface-container-highest font-bold text-label-lg hover:bg-surface-container-high cursor-pointer disabled:opacity-50"
               >
-                حفظ كمسودة
+                حفظ كمسودة (مخفي)
               </button>
               <button
                 type="button"
                 disabled={saving}
-                onClick={() => handleSave(isActive)}
+                onClick={() => handleSave(isActive, isVisible)}
                 className="px-6 py-2.5 rounded-xl bg-primary-container text-on-primary font-bold text-label-lg hover:brightness-105 cursor-pointer disabled:opacity-50"
               >
                 {saving

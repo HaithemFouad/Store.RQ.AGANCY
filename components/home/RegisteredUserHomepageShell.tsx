@@ -19,6 +19,8 @@ import {
 } from "@/lib/api/customer-auth";
 import {
   fetchPublicStoreSectionsApi,
+  resolveMaterialIconName,
+  resolveStoreAssetUrl,
   type PublicStoreSection,
 } from "@/lib/api/storefront";
 import type { DemoUser, RegisteredNavItem, StoreCategory } from "@/types/store";
@@ -57,22 +59,22 @@ function mapCustomerToSidebarUser(customer: CustomerProfile): DemoUser {
 function mapSectionToCategory(sec: PublicStoreSection): StoreCategory {
   return {
     id: sec.id,
-    slug: sec.id,
+    slug: sec.slug?.trim() || sec.id,
     title: sec.name,
     description:
       sec.description ||
       (sec.activeProductsCount > 0
         ? `${sec.activeProductsCount} منتج متاح`
         : "قسم معتمد في ركن روقان ستور"),
-    imageUrl: "",
+    imageUrl: resolveStoreAssetUrl(sec.icon),
     badgeText:
       sec.badgeText ||
       (sec.activeProductsCount > 0
         ? `${sec.activeProductsCount} منتج`
         : "متاح"),
-    badgeIcon: sec.icon || "category",
+    badgeIcon: resolveMaterialIconName(sec.icon, "category"),
     badgeTone: "gold",
-    searchKeywords: [sec.name, sec.description].filter(Boolean),
+    searchKeywords: [sec.name, sec.nameEn ?? "", sec.description].filter(Boolean),
     isAvailable: sec.isActive && !sec.isArchived,
   };
 }
@@ -158,26 +160,10 @@ export function RegisteredUserHomepageShell() {
 
   const handleSelectCategory = (category: StoreCategory) => {
     if (category.isAvailable === false) {
-      setSelectedCategoryTitle(`${category.title} (غير متاح حالياً)`);
+      setSelectedCategoryTitle(category.title);
       return;
     }
-    if (category.slug === "app-recharge") {
-      router.push("/app-recharge");
-      return;
-    }
-    if (category.slug === "games") {
-      router.push("/games");
-      return;
-    }
-    if (category.slug === "digital-cards") {
-      router.push("/digital-cards");
-      return;
-    }
-    if (category.slug === "data-and-telecom") {
-      router.push("/telecom-data");
-      return;
-    }
-    setSelectedCategoryTitle(category.title);
+    router.push(`/store/${category.slug?.trim() || category.id}`);
   };
 
   const handleSelectNavItem = (item: RegisteredNavItem) => {

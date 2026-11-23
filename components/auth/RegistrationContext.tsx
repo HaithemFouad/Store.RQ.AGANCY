@@ -44,7 +44,7 @@ const INITIAL_REGISTRATION_DATA: RegistrationFormData = {
   countryFlag: "🇪🇬",
   countryDialCode: "+20",
   phoneNumber: "",
-  currency: "USD",
+  currency: "EGP",
   referralCode: "",
 };
 

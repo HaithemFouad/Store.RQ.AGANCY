@@ -123,6 +123,9 @@ export class StoreProduct {
   @Prop({ type: Boolean, default: true, index: true })
   isActive!: boolean;
 
+  @Prop({ type: Boolean, default: true, index: true })
+  isVisible!: boolean;
+
   @Prop({ type: Boolean, default: false, index: true })
   isArchived!: boolean;
 
@@ -142,10 +145,10 @@ StoreProductSchema.index(
     partialFilterExpression: { externalProductId: { $gt: '' } },
   },
 );
-StoreProductSchema.index({ isActive: 1, isArchived: 1, _id: -1 });
-StoreProductSchema.index({ isActive: 1, isArchived: 1, sectionId: 1, _id: -1 });
+StoreProductSchema.index({ isVisible: 1, isArchived: 1, _id: -1 });
+StoreProductSchema.index({ isVisible: 1, isArchived: 1, sectionId: 1, _id: -1 });
 StoreProductSchema.index({
-  isActive: 1,
+  isVisible: 1,
   isArchived: 1,
   availability: 1,
   createdAt: -1,

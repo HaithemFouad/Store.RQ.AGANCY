@@ -33,10 +33,10 @@ const COUNTRY_OPTIONS: CountryOption[] = [
 ];
 
 const CURRENCY_OPTIONS = [
-  { value: "USD", label: "USD - دولار أمريكي ($)" },
-  { value: "EGP", label: "EGP - جنيه مصري (ج.م)" },
-  { value: "SAR", label: "SAR - ريال سعودي (ر.س)" },
-  { value: "AED", label: "AED - درهم إماراتي (د.إ)" },
+  { value: "EGP", label: "EGP - جنيه مصري (ج.م)", disabled: false },
+  { value: "USD", label: "USD - دولار أمريكي ($) — قريباً", disabled: true },
+  { value: "SAR", label: "SAR - ريال سعودي (ر.س) — قريباً", disabled: true },
+  { value: "AED", label: "AED - درهم إماراتي (د.إ) — قريباً", disabled: true },
 ];
 
 export default function CompleteInformationPage() {
@@ -309,7 +309,7 @@ export default function CompleteInformationPage() {
                 <div className="relative">
                   <select
                     id="currencySelect"
-                    value={data.currency}
+                    value="EGP"
                     onChange={(e) => updateData({ currency: e.target.value })}
                     className="w-full appearance-none bg-surface-container-high hover:bg-surface-container-highest text-on-surface px-4 py-3 rounded-xl font-body-lg text-body-lg focus:outline-none focus:bg-surface-container-highest transition-colors cursor-pointer text-right"
                   >
@@ -317,7 +317,8 @@ export default function CompleteInformationPage() {
                       <option
                         key={curr.value}
                         value={curr.value}
-                        className="bg-surface-container-highest text-on-surface"
+                        disabled={curr.disabled}
+                        className="bg-surface-container-highest text-on-surface disabled:text-outline"
                       >
                         {curr.label}
                       </option>
@@ -329,6 +330,9 @@ export default function CompleteInformationPage() {
                     </span>
                   </div>
                 </div>
+                <p className="text-[11px] text-on-surface-variant mt-1.5 text-right">
+                  عملة المحفظة الأساسية حالياً هي الجنيه المصري (EGP). يمكنك اختيار عملة عرض إضافية لاحقاً من قائمة حسابك.
+                </p>
               </div>
 
               {/* Field 4: Agent Referral Code (Optional) */}

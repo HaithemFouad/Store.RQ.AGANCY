@@ -16,9 +16,11 @@ async function bootstrap() {
   const configService = app.get(ConfigService);
 
   const uploadsRoot = join(process.cwd(), 'uploads');
-  const avatarsDir = join(uploadsRoot, 'avatars');
-  if (!existsSync(avatarsDir)) {
-    mkdirSync(avatarsDir, { recursive: true });
+  for (const sub of ['avatars', 'banners', 'products']) {
+    const dir = join(uploadsRoot, sub);
+    if (!existsSync(dir)) {
+      mkdirSync(dir, { recursive: true });
+    }
   }
 
   app.setGlobalPrefix('api/v1');
@@ -27,7 +29,17 @@ async function bootstrap() {
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     }),
   );
-  app.useStaticAssets(uploadsRoot, { prefix: '/uploads/' });
+  app.useStaticAssets(uploadsRoot, {
+    prefix: '/uploads/',
+    maxAge: '365d',
+    immutable: true,
+    index: false,
+    redirect: false,
+    dotfiles: 'ignore',
+    setHeaders: (res) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+    },
+  });
   app.use(cookieParser());
 
   const corsOrigins = configService.get<string[]>('corsOrigins') || [

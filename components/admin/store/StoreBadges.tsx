@@ -6,9 +6,11 @@ import type {
 
 export function SectionStatusBadge({
   isActive,
+  isVisible = true,
   isArchived,
 }: {
   isActive: boolean;
+  isVisible?: boolean;
   isArchived?: boolean;
 }) {
   if (isArchived) {
@@ -19,18 +21,26 @@ export function SectionStatusBadge({
       </span>
     );
   }
+  if (!isVisible) {
+    return (
+      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-surface-container-highest text-secondary border border-surface-container-highest">
+        <span className="w-1.5 h-1.5 rounded-full bg-secondary" />
+        مخفي
+      </span>
+    );
+  }
   if (isActive) {
     return (
       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-tertiary/10 text-tertiary border border-tertiary/30">
         <span className="w-1.5 h-1.5 rounded-full bg-tertiary" />
-        مفعل وظاهر
+        متاح
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-surface-container-highest text-secondary border border-surface-container-highest">
-      <span className="w-1.5 h-1.5 rounded-full bg-secondary" />
-      مخفي / مسودة
+    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-error-container/25 text-error border border-error/30">
+      <span className="w-1.5 h-1.5 rounded-full bg-error" />
+      غير متاح
     </span>
   );
 }

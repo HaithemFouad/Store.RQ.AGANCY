@@ -1,7 +1,41 @@
 "use client";
 
 import { useState } from "react";
+import { SafeImage } from "@/components/store/SafeImage";
+import { uploadAdminStoreImageApi } from "@/lib/api/admin-products";
+import {
+  DEFAULT_SECTION_ICON,
+  resolveMaterialIconName,
+  resolveStoreAssetUrl,
+} from "@/lib/api/storefront";
 import type { StoreSection, StoreSectionInput } from "@/lib/types/admin-store";
+
+const MAX_STORE_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_STORE_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+]);
+const VALID_SECTION_UPLOAD_REGEX =
+  /^\/uploads\/(products|sections)\/[a-f0-9-]+(-thumb|-full)?\.webp$/;
+
+function sanitizeInitialSectionIcon(raw?: string | null): string {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return DEFAULT_SECTION_ICON;
+  if (VALID_SECTION_UPLOAD_REGEX.test(trimmed)) return trimmed;
+  if (/^[a-z][a-z0-9_]{1,40}$/.test(trimmed)) return trimmed;
+  return DEFAULT_SECTION_ICON;
+}
+
+function hadInvalidStoredSectionIcon(section?: StoreSection | null): boolean {
+  if (!section) return false;
+  const raw = section.icon?.trim() ?? "";
+  if (!raw) return false;
+  return (
+    !VALID_SECTION_UPLOAD_REGEX.test(raw) &&
+    !/^[a-z][a-z0-9_]{1,40}$/.test(raw)
+  );
+}
 
 interface SectionDrawerProps {
   open: boolean;
@@ -50,13 +84,16 @@ function SectionDrawerForm({
   const [name, setName] = useState(
     mode === "edit" && initialSection ? initialSection.name : ""
   );
+  const [nameEn, setNameEn] = useState(
+    mode === "edit" && initialSection ? initialSection.nameEn ?? "" : ""
+  );
   const [description, setDescription] = useState(
     mode === "edit" && initialSection ? initialSection.description : ""
   );
   const [icon, setIcon] = useState(
     mode === "edit" && initialSection
-      ? initialSection.icon
-      : "sports_esports"
+      ? sanitizeInitialSectionIcon(initialSection.icon)
+      : DEFAULT_SECTION_ICON
   );
   const [badgeText, setBadgeText] = useState(
     mode === "edit" && initialSection ? initialSection.badgeText ?? "" : ""
@@ -64,18 +101,49 @@ function SectionDrawerForm({
   const [isActive, setIsActive] = useState(
     mode === "edit" && initialSection ? initialSection.isActive : true
   );
+  const [isVisible, setIsVisible] = useState(
+    mode === "edit" && initialSection
+      ? (initialSection.isVisible ?? initialSection.isActive)
+      : true
+  );
   const [error, setError] = useState<string | null>(null);
+  const [sanitizedIconNotice, setSanitizedIconNotice] = useState<boolean>(() =>
+    mode === "edit" && hadInvalidStoredSectionIcon(initialSection)
+  );
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const isImageUrl =
-    icon.startsWith("http") || icon.startsWith("blob:") || icon.startsWith("/");
+  const isUploadedImage = VALID_SECTION_UPLOAD_REGEX.test(icon);
+  const resolvedIconUrl = isUploadedImage ? resolveStoreAssetUrl(icon) : undefined;
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
-    // Local object-URL preview only (no backend upload in this phase)
-    const objectUrl = URL.createObjectURL(file);
-    setIcon(objectUrl);
+
+    if (!ALLOWED_STORE_IMAGE_MIMES.has(file.type)) {
+      setError("صيغة الصورة غير مدعومة. الصيغ المسموحة فقط: PNG, JPEG, WEBP.");
+      return;
+    }
+    if (file.size > MAX_STORE_IMAGE_BYTES) {
+      setError("حجم الصورة يتجاوز الحد الأقصى المسموح به (5 ميجابايت).");
+      return;
+    }
+
+    setError(null);
+    setUploadingImage(true);
+    try {
+      const uploaded = await uploadAdminStoreImageApi("section", file);
+      setIcon(uploaded.fullUrl);
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message
+          ? err.message
+          : "تعذر رفع صورة القسم."
+      );
+    } finally {
+      setUploadingImage(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -93,9 +161,11 @@ function SectionDrawerForm({
     try {
       await onSubmit({
         name: name.trim(),
+        nameEn: nameEn.trim() || undefined,
         description: description.trim(),
         icon,
         isActive,
+        isVisible,
         badgeText: badgeText.trim() || undefined,
       });
       onClose();
@@ -151,13 +221,27 @@ function SectionDrawerForm({
 
           <div>
             <label className="block text-label-md font-bold text-on-surface mb-1.5">
-              اسم القسم <span className="text-error">*</span>
+              اسم القسم بالعربية <span className="text-error">*</span>
             </label>
             <input
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="مثال: شحن الألعاب"
+              className="w-full h-11 px-3.5 rounded-xl bg-surface-container text-on-surface border border-surface-container-highest focus:outline-none focus:ring-1 focus:ring-primary-container"
+            />
+          </div>
+
+          <div>
+            <label className="block text-label-md font-bold text-on-surface mb-1.5">
+              اسم القسم بالإنجليزية (اختياري)
+            </label>
+            <input
+              type="text"
+              dir="ltr"
+              value={nameEn}
+              onChange={(e) => setNameEn(e.target.value)}
+              placeholder="e.g. Games Top-Up"
               className="w-full h-11 px-3.5 rounded-xl bg-surface-container text-on-surface border border-surface-container-highest focus:outline-none focus:ring-1 focus:ring-primary-container"
             />
           </div>
@@ -192,6 +276,16 @@ function SectionDrawerForm({
             <label className="block text-label-md font-bold text-on-surface mb-2">
               أيقونة أو صورة القسم
             </label>
+            {sanitizedIconNotice && (
+              <div className="mb-3 p-2.5 rounded-xl bg-primary-container/15 border border-primary-container/35 text-primary-container text-xs font-bold flex items-center gap-2">
+                <span className="material-symbols-outlined text-[16px]">
+                  info
+                </span>
+                <span>
+                  تم استبدال رابط صورة قديم غير صالح بالأيقونة الافتراضية ({DEFAULT_SECTION_ICON}). يمكنك رفع صورة جديدة أو حفظ القسم كما هو.
+                </span>
+              </div>
+            )}
             <div className="grid grid-cols-4 gap-2 mb-3">
               {SECTION_ICON_OPTIONS.map((opt) => {
                 const selected = icon === opt.icon;
@@ -215,45 +309,68 @@ function SectionDrawerForm({
               })}
             </div>
 
-            <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-surface-container border border-dashed border-outline-variant/60 cursor-pointer hover:border-primary-container/60">
-              <div className="flex items-center gap-2.5 min-w-0">
-                {isImageUrl ? (
-                  <img
-                    src={icon}
-                    alt="معاينة صورة القسم"
-                    className="w-9 h-9 rounded-lg object-cover shrink-0"
-                  />
-                ) : (
-                  <span className="material-symbols-outlined text-primary-container text-[22px]">
-                    upload_file
-                  </span>
-                )}
-                <div className="min-w-0">
-                  <p className="text-label-md font-bold text-on-surface truncate">
-                    أو رفع صورة مخصصة (معاينة محلية)
-                  </p>
-                  <p className="text-[11px] text-secondary">PNG, JPG, WEBP</p>
+            <div className="space-y-2">
+              <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-surface-container border border-dashed border-outline-variant/60 cursor-pointer hover:border-primary-container/60">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-11 h-11 rounded-lg bg-surface-container-high flex items-center justify-center shrink-0 overflow-hidden">
+                    <SafeImage
+                      src={resolvedIconUrl}
+                      alt="معاينة صورة القسم"
+                      width={44}
+                      height={44}
+                      fallbackIcon={resolveMaterialIconName(icon, "upload_file")}
+                      iconClassName="material-symbols-outlined text-primary-container text-[22px]"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-label-md font-bold text-on-surface truncate">
+                      {uploadingImage
+                        ? "جاري رفع ومعالجة الصورة..."
+                        : isUploadedImage
+                          ? "تم رفع صورة مخصصة للقسم"
+                          : "أو رفع صورة مخصصة للقسم"}
+                    </p>
+                    <p className="text-[11px] text-secondary">
+                      PNG, JPG, WEBP — حد أقصى 5MB (تحويل تلقائي لـ WebP)
+                    </p>
+                  </div>
                 </div>
-              </div>
-              <input
-                type="file"
-                accept="image/*"
-                onChange={handleImageUpload}
-                className="sr-only"
-              />
-              <span className="px-2.5 py-1 rounded-lg bg-surface-container-high text-on-surface text-[11px] font-bold shrink-0">
-                اختر ملف
-              </span>
-            </label>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  disabled={uploadingImage || saving}
+                  onChange={handleImageUpload}
+                  className="sr-only"
+                />
+                <span className="px-2.5 py-1 rounded-lg bg-surface-container-high text-on-surface text-[11px] font-bold shrink-0">
+                  {uploadingImage ? "جاري الرفع..." : isUploadedImage ? "تغيير الصورة" : "اختر ملف"}
+                </span>
+              </label>
+
+              {isUploadedImage && (
+                <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-surface-container-high/60 border border-surface-container-highest text-xs">
+                  <span className="text-secondary truncate" dir="ltr">
+                    {icon}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setIcon("category")}
+                    className="text-error font-bold hover:underline shrink-0 mr-2 cursor-pointer"
+                  >
+                    إزالة الصورة
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="p-3.5 rounded-xl bg-surface-container border border-surface-container-highest flex items-center justify-between">
             <div>
               <p className="font-bold text-label-lg text-on-surface">
-                تفعيل القسم في المتجر
+                متاح للشراء
               </p>
               <p className="text-[11px] text-secondary">
-                عند التعطيل يظهر كمسودة مخفية عن العملاء.
+                عند إيقافه يبقى القسم ظاهراً للعملاء كـ (غير متاح) ويتعطل الشراء داخله.
               </p>
             </div>
             <button
@@ -268,6 +385,32 @@ function SectionDrawerForm({
               <span
                 className={`absolute top-1 w-4 h-4 rounded-full bg-surface-container-lowest transition-all ${
                   isActive ? "left-1" : "right-1"
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-surface-container border border-surface-container-highest flex items-center justify-between">
+            <div>
+              <p className="font-bold text-label-lg text-on-surface">
+                إخفاء عن العملاء (مخفي / مسودة)
+              </p>
+              <p className="text-[11px] text-secondary">
+                عند تفعيله يختفي القسم تماماً من واجهة المتجر للعملاء.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={!isVisible}
+              onClick={() => setIsVisible((v) => !v)}
+              className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${
+                !isVisible ? "bg-primary-container" : "bg-surface-container-highest"
+              }`}
+            >
+              <span
+                className={`absolute top-1 w-4 h-4 rounded-full bg-surface-container-lowest transition-all ${
+                  !isVisible ? "left-1" : "right-1"
                 }`}
               />
             </button>
