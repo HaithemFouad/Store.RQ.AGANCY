@@ -53,6 +53,12 @@ export function ProviderFormModal({
   const [status, setStatus] = useState<ProviderStatus>(provider.status);
   const [description, setDescription] = useState(provider.description);
   const [notes, setNotes] = useState(provider.notes ?? "");
+  const [defaultSourceCurrency, setDefaultSourceCurrency] = useState(
+    provider.defaultSourceCurrency ?? ""
+  );
+  const [defaultPricingMode, setDefaultPricingMode] = useState(
+    provider.defaultPricingMode ?? "AUTO_FROM_PRODUCT"
+  );
 
   const [apiToken, setApiToken] = useState("");
   const [apiKey, setApiKey] = useState("");
@@ -87,6 +93,9 @@ export function ProviderFormModal({
     setProductsEndpoint(descriptor.defaultEndpoints.products);
     setOrderEndpoint(descriptor.defaultEndpoints.order);
     setStatusEndpoint(descriptor.defaultEndpoints.status);
+    if (nextAdapterType === "top1store" && !defaultSourceCurrency) {
+      setDefaultSourceCurrency("USD");
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -128,6 +137,10 @@ export function ProviderFormModal({
         status,
         description,
         notes,
+        defaultSourceCurrency: defaultSourceCurrency.trim()
+          ? defaultSourceCurrency.trim().toUpperCase()
+          : null,
+        defaultPricingMode,
       };
 
       if (provider.id) {
@@ -326,6 +339,52 @@ export function ProviderFormModal({
                     <option value="query">Query Parameter</option>
                     <option value="key_secret">API Key + Secret</option>
                     <option value="hmac">HMAC Signature</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-label-md font-bold text-on-surface mb-1.5">
+                    العملة الافتراضية للمزود
+                  </label>
+                  <select
+                    value={defaultSourceCurrency}
+                    onChange={(e) => setDefaultSourceCurrency(e.target.value)}
+                    className="w-full h-11 px-3.5 rounded-xl bg-surface-container text-on-surface border border-surface-container-highest"
+                  >
+                    <option value="">تلقائي من استجابة الـ API</option>
+                    <option value="USD">دولار أمريكي (USD)</option>
+                    <option value="EGP">جنيه مصري (EGP)</option>
+                    <option value="SAR">ريال سعودي (SAR)</option>
+                    <option value="EUR">يورو (EUR)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-label-md font-bold text-on-surface mb-1.5">
+                    استراتيجية التسعير الافتراضية
+                  </label>
+                  <select
+                    value={defaultPricingMode}
+                    onChange={(e) =>
+                      setDefaultPricingMode(
+                        e.target.value as typeof defaultPricingMode
+                      )
+                    }
+                    className="w-full h-11 px-3.5 rounded-xl bg-surface-container text-on-surface border border-surface-container-highest"
+                  >
+                    <option value="AUTO_FROM_PRODUCT">
+                      تلقائي حسب نوع كل منتج
+                    </option>
+                    <option value="UNIT_PRICE">سعر وحدة (UNIT_PRICE)</option>
+                    <option value="FIXED_PACKAGE_PRICE">
+                      سعر باقة ثابتة (FIXED_PACKAGE_PRICE)
+                    </option>
+                    <option value="PER_1000_PRICE">
+                      سعر لكل 1000 وحدة (PER_1000_PRICE)
+                    </option>
+                    <option value="QUANTITY_BASED_PRICE">
+                      حسب الكميات المحددة (QUANTITY_BASED_PRICE)
+                    </option>
                   </select>
                 </div>
               </div>

@@ -47,6 +47,17 @@ export interface ProviderAdapterDescriptor {
 
 export type ProviderSyncStatus = "idle" | "running" | "success" | "failed";
 
+export type ProviderPricingType =
+  | "UNIT_PRICE"
+  | "FIXED_PACKAGE_PRICE"
+  | "PER_1000_PRICE"
+  | "QUANTITY_BASED_PRICE"
+  | "CUSTOM";
+
+export type ProviderPricingMode = ProviderPricingType | "AUTO_FROM_PRODUCT";
+export type ProviderQuantityMode = "range" | "fixed_options" | "package" | "none";
+export type ProviderPricingStatus = "resolved" | "needs_review";
+
 export interface ProviderSyncStats {
   reviewedCount: number;
   priceChangedCount: number;
@@ -88,6 +99,8 @@ export interface ServiceProvider {
   syncStatus?: ProviderSyncStatus;
   syncError?: string | null;
   lastSyncStats?: ProviderSyncStats;
+  defaultSourceCurrency?: string | null;
+  defaultPricingMode?: ProviderPricingMode;
 }
 
 export interface ServiceProviderInput {
@@ -114,6 +127,8 @@ export interface ServiceProviderInput {
   apiKey?: string;
   apiSecret?: string;
   webhookSecret?: string;
+  defaultSourceCurrency?: string | null;
+  defaultPricingMode?: ProviderPricingMode;
 }
 
 export interface ProviderProductMapping {
@@ -169,8 +184,14 @@ export interface CachedProviderProduct {
   categoryId: string;
   categoryLabel: string;
   costPrice: number;
+  costPriceRaw?: string | null;
   price: number;
-  currency: string;
+  currency: string | null;
+  pricingType?: ProviderPricingType;
+  quantityMode?: ProviderQuantityMode;
+  pricingStatus?: ProviderPricingStatus;
+  allowedQuantities?: number[];
+  localDisplayPrices?: Record<string, string> | null;
   costPriceEgp?: number | null;
   costPriceUsd?: number | null;
   secondaryPrices?: Record<string, number> | null;

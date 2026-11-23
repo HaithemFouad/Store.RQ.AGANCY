@@ -139,6 +139,42 @@ export class CreateProviderDto {
 
   @ApiPropertyOptional()
   @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' && value.trim() ? value.trim().toUpperCase() : null,
+  )
+  @IsString()
+  @MaxLength(10)
+  defaultSourceCurrency?: string | null;
+
+  @ApiPropertyOptional({
+    enum: [
+      'AUTO_FROM_PRODUCT',
+      'UNIT_PRICE',
+      'FIXED_PACKAGE_PRICE',
+      'PER_1000_PRICE',
+      'QUANTITY_BASED_PRICE',
+      'CUSTOM',
+    ],
+  })
+  @IsOptional()
+  @IsIn([
+    'AUTO_FROM_PRODUCT',
+    'UNIT_PRICE',
+    'FIXED_PACKAGE_PRICE',
+    'PER_1000_PRICE',
+    'QUANTITY_BASED_PRICE',
+    'CUSTOM',
+  ])
+  defaultPricingMode?:
+    | 'AUTO_FROM_PRODUCT'
+    | 'UNIT_PRICE'
+    | 'FIXED_PACKAGE_PRICE'
+    | 'PER_1000_PRICE'
+    | 'QUANTITY_BASED_PRICE'
+    | 'CUSTOM';
+
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsString()
   @MaxLength(512)
   apiToken?: string;
@@ -243,6 +279,31 @@ export class UpdateProviderDto {
   @IsString()
   @MaxLength(1000)
   notes?: string;
+
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' && value.trim() ? value.trim().toUpperCase() : null,
+  )
+  @IsString()
+  @MaxLength(10)
+  defaultSourceCurrency?: string | null;
+
+  @IsOptional()
+  @IsIn([
+    'AUTO_FROM_PRODUCT',
+    'UNIT_PRICE',
+    'FIXED_PACKAGE_PRICE',
+    'PER_1000_PRICE',
+    'QUANTITY_BASED_PRICE',
+    'CUSTOM',
+  ])
+  defaultPricingMode?:
+    | 'AUTO_FROM_PRODUCT'
+    | 'UNIT_PRICE'
+    | 'FIXED_PACKAGE_PRICE'
+    | 'PER_1000_PRICE'
+    | 'QUANTITY_BASED_PRICE'
+    | 'CUSTOM';
 
   @IsOptional()
   @IsInt()

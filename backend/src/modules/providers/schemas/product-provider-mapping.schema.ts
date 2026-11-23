@@ -46,6 +46,18 @@ export class ProductProviderMapping {
   @Prop({ type: Number, default: 0, min: 0 })
   providerCost!: number;
 
+  @Prop({ type: String, default: null, trim: true })
+  providerCostRaw!: string | null;
+
+  @Prop({ type: String, default: null, trim: true })
+  providerCurrency!: string | null;
+
+  @Prop({ type: String, default: null, trim: true })
+  pricingType!: string | null;
+
+  @Prop({ type: String, default: null, trim: true })
+  exchangeRateUsed!: string | null;
+
   @Prop({ type: Number, default: 0, min: 0 })
   profitMarginPct!: number;
 

@@ -1,6 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { createHmac, randomUUID, timingSafeEqual } from 'crypto';
-import { normalizeRawProviderCatalogItem } from './catalog-item.helper';
+import {
+  normalizeRawProviderCatalogItem,
+  resolveCatalogItemPricing,
+} from './catalog-item.helper';
 import {
   type IProviderAdapter,
   type NormalizedProviderOrderStatus,
@@ -274,7 +277,10 @@ export class BrandOneCardAdapter implements IProviderAdapter {
     };
   }
 
-  private normalizeCatalogArray(raw: unknown): ProviderCatalogProduct[] {
+  private normalizeCatalogArray(
+    raw: unknown,
+    ctx?: ProviderAdapterContext,
+  ): ProviderCatalogProduct[] {
     let container: unknown = raw;
     if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
       const obj = raw as Record<string, unknown>;
@@ -293,7 +299,17 @@ export class BrandOneCardAdapter implements IProviderAdapter {
 
     if (!Array.isArray(container)) return [];
 
-    return container.map((item) => normalizeRawProviderCatalogItem(item));
+    return container.map((item) => {
+      const normalized = normalizeRawProviderCatalogItem(item);
+      const pricing = resolveCatalogItemPricing(normalized, { ctx });
+      return {
+        ...normalized,
+        currency: pricing.currency ?? undefined,
+        pricingType: pricing.pricingType,
+        quantityMode: pricing.quantityMode,
+        pricingStatus: pricing.pricingStatus,
+      };
+    });
   }
 
   private extractPaginationMeta(raw: unknown): {
@@ -324,9 +340,24 @@ export class BrandOneCardAdapter implements IProviderAdapter {
   async fetchCatalog(
     ctx: ProviderAdapterContext,
   ): Promise<ProviderCatalogProduct[]> {
-    const baseEndpoint = ctx.endpoints.products || '/client/api/products';
-    const firstRaw = await this.requestJson<unknown>(ctx, 'GET', baseEndpoint);
-    const results = this.normalizeCatalogArray(firstRaw);
+    let effectiveCtx = ctx;
+    if (!ctx.defaultSourceCurrency) {
+      try {
+        const profile = await this.fetchProfile(ctx);
+        if (profile.currency?.trim()) {
+          effectiveCtx = {
+            ...ctx,
+            defaultSourceCurrency: profile.currency.trim().toUpperCase(),
+          };
+        }
+      } catch {
+        // Ignore profile lookup errors; fallback to item-level currency or needs_review
+      }
+    }
+
+    const baseEndpoint = effectiveCtx.endpoints.products || '/client/api/products';
+    const firstRaw = await this.requestJson<unknown>(effectiveCtx, 'GET', baseEndpoint);
+    const results = this.normalizeCatalogArray(firstRaw, effectiveCtx);
 
     let meta = this.extractPaginationMeta(firstRaw);
     let safety = 0;
@@ -335,11 +366,11 @@ export class BrandOneCardAdapter implements IProviderAdapter {
       const sep = baseEndpoint.includes('?') ? '&' : '?';
       const pagedEndpoint = `${baseEndpoint}${sep}page=${meta.nextPage}`;
       const nextRaw = await this.requestJson<unknown>(
-        ctx,
+        effectiveCtx,
         'GET',
         pagedEndpoint,
       );
-      const pageItems = this.normalizeCatalogArray(nextRaw);
+      const pageItems = this.normalizeCatalogArray(nextRaw, effectiveCtx);
       if (pageItems.length === 0) break;
       results.push(...pageItems);
       meta = this.extractPaginationMeta(nextRaw);
@@ -354,7 +385,7 @@ export class BrandOneCardAdapter implements IProviderAdapter {
   ): Promise<ProviderCatalogProduct[]> {
     const path = `/client/api/content/${encodeURIComponent(categoryId)}`;
     const raw = await this.requestJson<unknown>(ctx, 'GET', path);
-    return this.normalizeCatalogArray(raw);
+    return this.normalizeCatalogArray(raw, ctx);
   }
 
   async createOrder(

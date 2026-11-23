@@ -1,4 +1,10 @@
 import type {
+  ProviderPricingMode,
+  ProviderPricingStatus,
+  ProviderPricingType,
+  ProviderQuantityMode,
+} from '../../../common/utils/provider-pricing-decimal.util';
+import type {
   ProviderAdapterType,
   ProviderAuthType,
 } from '../schemas/service-provider.schema';
@@ -11,6 +17,8 @@ export interface ProviderAdapterContext {
   timeoutMs: number;
   authType: ProviderAuthType;
   authParamName: string;
+  defaultSourceCurrency?: string | null;
+  defaultPricingMode?: ProviderPricingMode;
   endpoints: {
     profile?: string;
     products?: string;
@@ -40,8 +48,14 @@ export interface ProviderCatalogProduct {
   categoryId?: string;
   categoryLabel?: string;
   price?: number;
+  costPriceRaw?: string | null;
   currency?: string;
+  pricingType?: ProviderPricingType;
+  quantityMode?: ProviderQuantityMode;
+  pricingStatus?: ProviderPricingStatus;
+  allowedQuantities?: number[];
   secondaryPrices?: Record<string, number>;
+  localDisplayPrices?: Record<string, string>;
   minQuantity?: number | null;
   maxQuantity?: number | null;
   available?: boolean;

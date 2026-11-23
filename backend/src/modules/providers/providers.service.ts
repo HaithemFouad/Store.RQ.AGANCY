@@ -72,6 +72,8 @@ export interface SafeProviderResponse {
   notes: string;
   timeoutMs: number;
   webhookEnabled: boolean;
+  defaultSourceCurrency: string | null;
+  defaultPricingMode: string;
   tokenConfigured: boolean;
   maskedToken: string | null;
   hasApiKey: boolean;
@@ -125,6 +127,8 @@ export class ProvidersService {
       timeoutMs: provider.timeoutMs,
       authType: provider.authType,
       authParamName: provider.authParamName,
+      defaultSourceCurrency: provider.defaultSourceCurrency ?? null,
+      defaultPricingMode: provider.defaultPricingMode ?? 'AUTO_FROM_PRODUCT',
       endpoints: {
         profile: provider.profileEndpoint || undefined,
         products: provider.productsEndpoint || undefined,
@@ -158,6 +162,8 @@ export class ProvidersService {
       notes: provider.notes,
       timeoutMs: provider.timeoutMs,
       webhookEnabled: provider.webhookEnabled,
+      defaultSourceCurrency: provider.defaultSourceCurrency ?? null,
+      defaultPricingMode: provider.defaultPricingMode ?? 'AUTO_FROM_PRODUCT',
       tokenConfigured:
         provider.integrationType === 'manual' ? true : creds.tokenConfigured,
       maskedToken: creds.maskedToken,
@@ -266,6 +272,8 @@ export class ProvidersService {
       notes: dto.notes?.trim() || '',
       timeoutMs: dto.timeoutMs ?? 15000,
       webhookEnabled: dto.webhookEnabled ?? false,
+      defaultSourceCurrency: dto.defaultSourceCurrency ?? null,
+      defaultPricingMode: dto.defaultPricingMode ?? 'AUTO_FROM_PRODUCT',
     });
 
     let credSummary: ProviderCredentialSummary = {
@@ -358,6 +366,10 @@ export class ProvidersService {
     if (dto.timeoutMs !== undefined) provider.timeoutMs = dto.timeoutMs;
     if (dto.webhookEnabled !== undefined)
       provider.webhookEnabled = dto.webhookEnabled;
+    if (dto.defaultSourceCurrency !== undefined)
+      provider.defaultSourceCurrency = dto.defaultSourceCurrency;
+    if (dto.defaultPricingMode !== undefined)
+      provider.defaultPricingMode = dto.defaultPricingMode;
 
     await provider.save();
 

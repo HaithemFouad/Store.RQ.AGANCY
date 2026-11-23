@@ -106,6 +106,32 @@ export class CustomerOrder {
   })
   fulfillmentMethod!: 'manual' | 'automatic';
 
+  // Optional financial cost tracking (estimated vs confirmed after provider execution)
+  @Prop({ type: String, default: null, trim: true })
+  providerCostAmount!: string | null;
+
+  @Prop({ type: String, default: null, trim: true })
+  providerCurrency!: string | null;
+
+  @Prop({ type: Number, default: null, min: 0 })
+  storeCostEgp!: number | null;
+
+  @Prop({ type: String, default: null, trim: true })
+  exchangeRateUsed!: string | null;
+
+  @Prop({
+    type: String,
+    enum: ['estimated', 'confirmed', 'untracked'],
+    default: 'untracked',
+  })
+  costStatus!: 'estimated' | 'confirmed' | 'untracked';
+
+  @Prop({ type: Number, default: null })
+  netProfitEgp!: number | null;
+
+  @Prop({ type: String, default: null, trim: true })
+  pricingTypeUsed!: string | null;
+
   @Prop({ type: [String], default: [] })
   notes!: string[];
 

@@ -9,6 +9,13 @@ import {
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Connection, Model, Types } from 'mongoose';
 import type { AuthenticatedAdminContext } from '../../common/decorators/current-admin.decorator';
+import {
+  areDecimalPricesEqual,
+  calculateSellPriceDecimal,
+  convertProviderCostToStoreCurrency,
+  normalizeDecimalInput,
+  type ProviderPricingType,
+} from '../../common/utils/provider-pricing-decimal.util';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import {
@@ -49,13 +56,10 @@ const DEFAULT_CATEGORY_NAME = 'منتجات أخرى';
 const SYNC_LOCK_TTL_MS = 5 * 60 * 1000;
 
 export function calculateSellingPrice(
-  providerCost: number,
+  providerCost: number | string,
   profitMarginPct: number,
 ): number {
-  const safeCost = Number.isFinite(providerCost) && providerCost >= 0 ? providerCost : 0;
-  const safeMargin =
-    Number.isFinite(profitMarginPct) && profitMarginPct >= 0 ? profitMarginPct : 0;
-  return Math.round(safeCost * (1 + safeMargin / 100) * 100) / 100;
+  return calculateSellPriceDecimal(providerCost, profitMarginPct, 2);
 }
 
 function resolveNormalizedAvailability(
@@ -114,33 +118,60 @@ export class ProviderCatalogSyncService {
 
   private resolveEgpAndUsdPrices(
     costPrice: number,
-    currency: string,
+    costPriceRaw: string | null | undefined,
+    currency: string | null | undefined,
     secondaryPrices: Record<string, number> | null | undefined,
     usdToEgpRate: number | null,
-  ): { costPriceEgp: number | null; costPriceUsd: number | null } {
-    const normCurrency = (currency || 'EGP').trim().toUpperCase();
-    let costPriceEgp: number | null =
-      typeof secondaryPrices?.EGP === 'number'
-        ? secondaryPrices.EGP
-        : normCurrency === 'EGP'
-          ? costPrice
-          : null;
-    let costPriceUsd: number | null =
-      typeof secondaryPrices?.USD === 'number'
-        ? secondaryPrices.USD
-        : normCurrency === 'USD'
-          ? costPrice
-          : null;
+  ): {
+    costPriceEgp: number | null;
+    costPriceUsd: number | null;
+    storeCostRaw: string | null;
+    exchangeRateUsed: string | null;
+  } {
+    const normCurrency = currency?.trim().toUpperCase() || null;
+    const rawAmount = costPriceRaw ?? normalizeDecimalInput(costPrice) ?? '0';
 
-    if (usdToEgpRate && usdToEgpRate > 0) {
-      if (costPriceEgp === null && costPriceUsd !== null) {
-        costPriceEgp = Math.round(costPriceUsd * usdToEgpRate * 10000) / 10000;
-      } else if (costPriceUsd === null && costPriceEgp !== null) {
-        costPriceUsd = Math.round((costPriceEgp / usdToEgpRate) * 10000) / 10000;
+    let costPriceEgp: number | null =
+      typeof secondaryPrices?.EGP === 'number' ? secondaryPrices.EGP : null;
+    let costPriceUsd: number | null =
+      typeof secondaryPrices?.USD === 'number' ? secondaryPrices.USD : null;
+    let storeCostRaw: string | null = null;
+    let exchangeRateUsed: string | null = null;
+
+    if (normCurrency === 'EGP') {
+      costPriceEgp = Number(rawAmount);
+      storeCostRaw = rawAmount;
+      exchangeRateUsed = '1';
+      if (usdToEgpRate && usdToEgpRate > 0) {
+        const convUsd = convertProviderCostToStoreCurrency({
+          amountInProviderCurrency: rawAmount,
+          providerCurrency: 'EGP',
+          storeCurrency: 'USD',
+          storeRatePerUsd: '1',
+          providerCurrencyRatePerUsd: String(usdToEgpRate),
+          targetDecimals: 6,
+        });
+        if (convUsd) costPriceUsd = convUsd.storeCostNumber;
+      }
+    } else if (normCurrency === 'USD') {
+      costPriceUsd = Number(rawAmount);
+      if (usdToEgpRate && usdToEgpRate > 0) {
+        const convEgp = convertProviderCostToStoreCurrency({
+          amountInProviderCurrency: rawAmount,
+          providerCurrency: 'USD',
+          storeCurrency: 'EGP',
+          storeRatePerUsd: String(usdToEgpRate),
+          targetDecimals: 4,
+        });
+        if (convEgp) {
+          costPriceEgp = convEgp.storeCostNumber;
+          storeCostRaw = convEgp.storeCostRaw;
+          exchangeRateUsed = convEgp.exchangeRateUsed;
+        }
       }
     }
 
-    return { costPriceEgp, costPriceUsd };
+    return { costPriceEgp, costPriceUsd, storeCostRaw, exchangeRateUsed };
   }
 
   private async buildAdapterContext(
@@ -158,6 +189,8 @@ export class ProviderCatalogSyncService {
       timeoutMs: provider.timeoutMs,
       authType: provider.authType,
       authParamName: provider.authParamName,
+      defaultSourceCurrency: provider.defaultSourceCurrency ?? null,
+      defaultPricingMode: provider.defaultPricingMode ?? 'AUTO_FROM_PRODUCT',
       endpoints: {
         profile: provider.profileEndpoint || undefined,
         products: provider.productsEndpoint || undefined,
@@ -331,8 +364,17 @@ export class ProviderCatalogSyncService {
                 categoryId: cat.categoryId,
                 categoryName: cat.categoryName,
                 costPrice,
-                currency: item.currency || 'EGP',
+                costPriceRaw:
+                  item.costPriceRaw ?? normalizeDecimalInput(costPrice) ?? '0',
+                currency: item.currency ?? null,
+                pricingType: item.pricingType ?? 'FIXED_PACKAGE_PRICE',
+                quantityMode: item.quantityMode ?? 'none',
+                pricingStatus:
+                  item.pricingStatus ??
+                  (item.currency ? 'resolved' : 'needs_review'),
+                allowedQuantities: item.allowedQuantities ?? [],
                 secondaryPrices: item.secondaryPrices ?? null,
+                localDisplayPrices: item.localDisplayPrices ?? null,
                 minQuantity: item.minQuantity ?? null,
                 maxQuantity: item.maxQuantity ?? null,
                 availability,
@@ -488,9 +530,27 @@ export class ProviderCatalogSyncService {
       })),
       products: products.map((p) => {
         const mapping = mappingByExternalId.get(p.externalId);
+        const effectiveCurrency =
+          p.pricingOverride?.sourceCurrency ??
+          p.currency ??
+          provider.defaultSourceCurrency ??
+          null;
+        const providerModeFallback =
+          provider.defaultPricingMode &&
+          provider.defaultPricingMode !== 'AUTO_FROM_PRODUCT'
+            ? (provider.defaultPricingMode as ProviderPricingType)
+            : null;
+        const effectivePricingType: ProviderPricingType =
+          p.pricingOverride?.pricingType ??
+          providerModeFallback ??
+          p.pricingType ??
+          'FIXED_PACKAGE_PRICE';
+        const effectivePricingStatus =
+          effectiveCurrency && p.costPrice > 0 ? 'resolved' : 'needs_review';
         const { costPriceEgp, costPriceUsd } = this.resolveEgpAndUsdPrices(
           p.costPrice,
-          p.currency,
+          p.costPriceRaw,
+          effectiveCurrency,
           p.secondaryPrices,
           usdToEgpRate,
         );
@@ -501,11 +561,18 @@ export class ProviderCatalogSyncService {
           categoryId: p.categoryId,
           categoryLabel: p.categoryName,
           costPrice: p.costPrice,
+          costPriceRaw: p.costPriceRaw ?? normalizeDecimalInput(p.costPrice) ?? '0',
           price: p.costPrice,
-          currency: p.currency,
+          currency: effectiveCurrency,
+          pricingType: effectivePricingType,
+          quantityMode: p.quantityMode ?? 'none',
+          pricingStatus: effectivePricingStatus,
+          allowedQuantities: p.allowedQuantities ?? [],
+          pricingOverride: p.pricingOverride ?? null,
           costPriceEgp,
           costPriceUsd,
           secondaryPrices: p.secondaryPrices ?? null,
+          localDisplayPrices: p.localDisplayPrices ?? null,
           minQuantity: p.minQuantity ?? null,
           maxQuantity: p.maxQuantity ?? null,
           availability: p.availability,
@@ -577,9 +644,26 @@ export class ProviderCatalogSyncService {
     }
 
     const usdToEgpRate = await this.getStoreUsdToEgpRate();
-    const { costPriceEgp } = this.resolveEgpAndUsdPrices(
+    const effectiveCurrency =
+      providerProduct.pricingOverride?.sourceCurrency ??
+      providerProduct.currency ??
+      provider.defaultSourceCurrency ??
+      null;
+    const providerModeFallback =
+      provider.defaultPricingMode &&
+      provider.defaultPricingMode !== 'AUTO_FROM_PRODUCT'
+        ? (provider.defaultPricingMode as ProviderPricingType)
+        : null;
+    const effectivePricingType =
+      providerProduct.pricingOverride?.pricingType ??
+      providerModeFallback ??
+      providerProduct.pricingType ??
+      'FIXED_PACKAGE_PRICE';
+
+    const { costPriceEgp, exchangeRateUsed } = this.resolveEgpAndUsdPrices(
       providerProduct.costPrice,
-      providerProduct.currency,
+      providerProduct.costPriceRaw,
+      effectiveCurrency,
       providerProduct.secondaryPrices,
       usdToEgpRate,
     );
@@ -655,7 +739,14 @@ export class ProviderCatalogSyncService {
       providerProductId: providerProduct._id,
       externalProductId: providerProduct.externalId,
       providerCategoryName: providerProduct.categoryName,
-      providerCost: providerProduct.costPrice,
+      providerCost: effectiveCostEgp,
+      providerCostRaw:
+        providerProduct.costPriceRaw ??
+        normalizeDecimalInput(providerProduct.costPrice) ??
+        '0',
+      providerCurrency: effectiveCurrency,
+      pricingType: effectivePricingType,
+      exchangeRateUsed: exchangeRateUsed ?? null,
       profitMarginPct: input.profitMarginPct,
       calculatedSellPrice: sellPrice,
       availability: providerProduct.availability,
@@ -856,19 +947,19 @@ export class ProviderCatalogSyncService {
     let becameAvailableCount = 0;
 
     try {
-      const remoteItems = await this.fetchCatalogWithRetry(lockedProvider);
-      const cachedProducts = await this.providerProductModel
-        .find({ providerId: provider._id })
-        .exec();
+      const [remoteItems, cachedProducts, mappings, usdToEgpRate] =
+        await Promise.all([
+          this.fetchCatalogWithRetry(lockedProvider),
+          this.providerProductModel.find({ providerId: provider._id }).exec(),
+          this.mappingModel.find({ providerId: provider._id }).exec(),
+          this.getStoreUsdToEgpRate(),
+        ]);
 
       const cachedByExtId = new Map<string, ProviderProductDocument>();
       for (const cp of cachedProducts) {
         cachedByExtId.set(cp.externalId, cp);
       }
 
-      const mappings = await this.mappingModel
-        .find({ providerId: provider._id })
-        .exec();
       const mappingByExtId = new Map<string, ProductProviderMappingDocument>();
       for (const m of mappings) {
         if (m.externalProductId) {
@@ -898,7 +989,21 @@ export class ProviderCatalogSyncService {
             categoryId: cat.categoryId,
             categoryName: cat.categoryName,
             costPrice: newCost ?? 0,
-            currency: item.currency || 'EGP',
+            costPriceRaw:
+              item.costPriceRaw ??
+              (newCost !== undefined ? normalizeDecimalInput(newCost) : '0') ??
+              '0',
+            currency: item.currency ?? null,
+            pricingType: item.pricingType ?? 'FIXED_PACKAGE_PRICE',
+            quantityMode: item.quantityMode ?? 'none',
+            pricingStatus:
+              item.pricingStatus ??
+              (item.currency ? 'resolved' : 'needs_review'),
+            allowedQuantities: item.allowedQuantities ?? [],
+            secondaryPrices: item.secondaryPrices ?? null,
+            localDisplayPrices: item.localDisplayPrices ?? null,
+            minQuantity: item.minQuantity ?? null,
+            maxQuantity: item.maxQuantity ?? null,
             availability: newAvailability,
             params: item.params ?? [],
             raw:
@@ -912,17 +1017,56 @@ export class ProviderCatalogSyncService {
         }
 
         const oldCost = existingCached.costPrice;
+        const oldCostRaw =
+          existingCached.costPriceRaw ??
+          normalizeDecimalInput(existingCached.costPrice) ??
+          '0';
+        const newCostRaw =
+          item.costPriceRaw ??
+          (newCost !== undefined ? normalizeDecimalInput(newCost) : null);
         const oldAvailability = existingCached.availability;
 
         const priceChanged =
-          newCost !== undefined && Math.abs(newCost - oldCost) > 0.0001;
+          newCost !== undefined &&
+          newCostRaw !== null &&
+          !areDecimalPricesEqual(oldCostRaw, newCostRaw);
         const availabilityChanged =
           newAvailability !== 'unknown' && newAvailability !== oldAvailability;
 
-        if (priceChanged && newCost !== undefined) {
+        if (priceChanged && newCost !== undefined && newCostRaw !== null) {
           priceChangedCount += 1;
           existingCached.costPrice = newCost;
+          existingCached.costPriceRaw = newCostRaw;
         }
+
+        // Refresh metadata without touching existingCached.pricingOverride
+        if (item.currency !== undefined) {
+          existingCached.currency = item.currency;
+        }
+        if (item.pricingType) {
+          existingCached.pricingType = item.pricingType;
+        }
+        if (item.quantityMode) {
+          existingCached.quantityMode = item.quantityMode;
+        }
+        if (item.allowedQuantities) {
+          existingCached.allowedQuantities = item.allowedQuantities;
+        }
+        if (item.minQuantity !== undefined) {
+          existingCached.minQuantity = item.minQuantity;
+        }
+        if (item.maxQuantity !== undefined) {
+          existingCached.maxQuantity = item.maxQuantity;
+        }
+        const effectiveCurrencyAfterSync =
+          existingCached.pricingOverride?.sourceCurrency ??
+          existingCached.currency ??
+          provider.defaultSourceCurrency ??
+          null;
+        existingCached.pricingStatus =
+          effectiveCurrencyAfterSync && existingCached.costPrice > 0
+            ? 'resolved'
+            : 'needs_review';
 
         if (availabilityChanged) {
           if (newAvailability === 'unavailable') {
@@ -944,38 +1088,61 @@ export class ProviderCatalogSyncService {
           let oldSellPrice = linkedMapping.calculatedSellPrice;
           let newSellPrice = linkedMapping.calculatedSellPrice;
 
-          if (priceChanged && newCost !== undefined) {
-            // Preserve profitMarginPct strictly; recalculate selling price only!
-            newSellPrice = calculateSellingPrice(
-              newCost,
-              linkedMapping.profitMarginPct,
-            );
-            linkedMapping.providerCost = newCost;
-            linkedMapping.calculatedSellPrice = newSellPrice;
+          if (priceChanged && newCost !== undefined && newCostRaw !== null) {
+            const effectiveCurrency =
+              existingCached.pricingOverride?.sourceCurrency ??
+              existingCached.currency ??
+              provider.defaultSourceCurrency ??
+              null;
+            const { costPriceEgp, exchangeRateUsed } =
+              this.resolveEgpAndUsdPrices(
+                newCost,
+                newCostRaw,
+                effectiveCurrency,
+                existingCached.secondaryPrices,
+                usdToEgpRate,
+              );
 
-            if (Types.ObjectId.isValid(linkedMapping.productId)) {
-              await this.storeProductModel
-                .updateOne(
-                  { _id: new Types.ObjectId(linkedMapping.productId) },
-                  { $set: { costPrice: newCost, sellPrice: newSellPrice, lastSyncedAt: now } },
-                )
-                .exec();
+            if (costPriceEgp !== null) {
+              const newStoreCost = costPriceEgp;
+
+              // Preserve profitMarginPct strictly; recalculate selling price only!
+              newSellPrice = calculateSellingPrice(
+                newStoreCost,
+                linkedMapping.profitMarginPct,
+              );
+              linkedMapping.providerCost = newStoreCost;
+              linkedMapping.providerCostRaw = newCostRaw;
+              linkedMapping.providerCurrency = effectiveCurrency;
+              if (exchangeRateUsed) {
+                linkedMapping.exchangeRateUsed = exchangeRateUsed;
+              }
+              linkedMapping.calculatedSellPrice = newSellPrice;
+
+              if (Types.ObjectId.isValid(linkedMapping.productId)) {
+                await this.storeProductModel
+                  .updateOne(
+                    { _id: new Types.ObjectId(linkedMapping.productId) },
+                    { $set: { costPrice: newStoreCost, sellPrice: newSellPrice, lastSyncedAt: now } },
+                  )
+                  .exec();
+              }
+
+              await this.changeHistoryModel.create({
+                providerId: provider._id,
+                providerName: provider.name,
+                productId: linkedMapping.productId,
+                providerProductId: existingCached._id,
+                productName: existingCached.name,
+                changeType: 'price_change',
+                oldPrice: oldCost,
+                newPrice: newStoreCost,
+                profitMarginPct: linkedMapping.profitMarginPct,
+                oldSellPrice,
+                newSellPrice,
+                changedAt: now,
+              });
             }
-
-            await this.changeHistoryModel.create({
-              providerId: provider._id,
-              providerName: provider.name,
-              productId: linkedMapping.productId,
-              providerProductId: existingCached._id,
-              productName: existingCached.name,
-              changeType: 'price_change',
-              oldPrice: oldCost,
-              newPrice: newCost,
-              profitMarginPct: linkedMapping.profitMarginPct,
-              oldSellPrice,
-              newSellPrice,
-              changedAt: now,
-            });
           }
 
           if (availabilityChanged) {

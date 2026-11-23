@@ -12,8 +12,17 @@ import {
 import type {
   CachedProviderCatalogResponse,
   CachedProviderProduct,
+  ProviderPricingType,
   ServiceProvider,
 } from "@/lib/types/admin-provider";
+
+const PRICING_TYPE_LABELS: Record<ProviderPricingType, string> = {
+  UNIT_PRICE: "سعر وحدة",
+  FIXED_PACKAGE_PRICE: "باقة ثابتة",
+  PER_1000_PRICE: "لكل 1000",
+  QUANTITY_BASED_PRICE: "كميات محددة",
+  CUSTOM: "تسعير مخصص",
+};
 
 interface ProviderCatalogModalProps {
   provider: ServiceProvider;
@@ -586,6 +595,17 @@ export function ProviderCatalogModal({
                                   {ext.categoryLabel}
                                 </span>
                                 <AvailabilityBadge availability={ext.availability} />
+                                {ext.pricingType && (
+                                  <span className="px-2 py-0.5 rounded bg-surface-container-highest text-primary-container text-[10px] font-bold">
+                                    {PRICING_TYPE_LABELS[ext.pricingType] ??
+                                      ext.pricingType}
+                                  </span>
+                                )}
+                                {ext.pricingStatus === "needs_review" && (
+                                  <span className="px-2 py-0.5 rounded-full bg-error-container/30 text-error text-[10px] font-bold">
+                                    يحتاج مراجعة
+                                  </span>
+                                )}
                                 {ext.addedToStore && (
                                   <span className="px-2 py-0.5 rounded-full bg-primary-container/15 text-primary-container text-[10px] font-bold">
                                     مضاف للمتجر
@@ -594,40 +614,55 @@ export function ProviderCatalogModal({
                               </div>
                               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-secondary">
                                 <span>
-                                  التكلفة:{" "}
+                                  سعر المزود:{" "}
+                                  <strong
+                                    dir="ltr"
+                                    className="text-primary-container font-mono"
+                                  >
+                                    {ext.costPriceRaw ?? ext.costPrice}{" "}
+                                    {ext.currency ?? "غير محددة"}
+                                  </strong>
                                   {ext.costPriceEgp !== null &&
-                                  ext.costPriceEgp !== undefined ? (
-                                    <strong className="text-tertiary">
-                                      {ext.costPriceEgp} ج.م
-                                    </strong>
-                                  ) : (
-                                    <strong className="text-tertiary">
-                                      {ext.costPrice} {ext.currency}
-                                    </strong>
-                                  )}
-                                  {ext.costPriceUsd !== null &&
-                                    ext.costPriceUsd !== undefined && (
-                                      <strong className="text-primary-container font-mono mr-1.5">
-                                        (${ext.costPriceUsd})
+                                    ext.costPriceEgp !== undefined &&
+                                    ext.currency !== "EGP" && (
+                                      <strong className="text-tertiary mr-1.5">
+                                        (≈ {ext.costPriceEgp} ج.م)
                                       </strong>
                                     )}
                                 </span>
-                                <span>
-                                  • الحد الأدنى:{" "}
-                                  <strong className="text-on-surface font-mono">
-                                    {ext.minQuantity ?? 1}
-                                  </strong>
-                                  {ext.maxQuantity ? (
-                                    <>
-                                      {" "}
-                                      (الأقصى:{" "}
-                                      <strong className="text-on-surface font-mono">
-                                        {ext.maxQuantity}
-                                      </strong>
-                                      )
-                                    </>
-                                  ) : null}
-                                </span>
+                                {ext.pricingType === "FIXED_PACKAGE_PRICE" ? (
+                                  <span>• باقة ثابتة</span>
+                                ) : ext.allowedQuantities &&
+                                  ext.allowedQuantities.length > 0 ? (
+                                  <span>
+                                    • كميات مسموحة:{" "}
+                                    <strong className="text-on-surface font-mono">
+                                      {ext.allowedQuantities
+                                        .slice(0, 3)
+                                        .join(", ")}
+                                      {ext.allowedQuantities.length > 3
+                                        ? ` (+${ext.allowedQuantities.length - 3})`
+                                        : ""}
+                                    </strong>
+                                  </span>
+                                ) : (
+                                  <span>
+                                    • الحد الأدنى:{" "}
+                                    <strong className="text-on-surface font-mono">
+                                      {ext.minQuantity ?? 1}
+                                    </strong>
+                                    {ext.maxQuantity ? (
+                                      <>
+                                        {" "}
+                                        (الأقصى:{" "}
+                                        <strong className="text-on-surface font-mono">
+                                          {ext.maxQuantity}
+                                        </strong>
+                                        )
+                                      </>
+                                    ) : null}
+                                  </span>
+                                )}
                                 <span>
                                   • ID:{" "}
                                   <span className="font-mono">

@@ -119,6 +119,29 @@ export class ServiceProvider {
   @Prop({ type: Number, default: 15000, min: 1000, max: 120000 })
   timeoutMs!: number;
 
+  @Prop({ type: String, default: null, uppercase: true, trim: true })
+  defaultSourceCurrency!: string | null;
+
+  @Prop({
+    type: String,
+    enum: [
+      'AUTO_FROM_PRODUCT',
+      'UNIT_PRICE',
+      'FIXED_PACKAGE_PRICE',
+      'PER_1000_PRICE',
+      'QUANTITY_BASED_PRICE',
+      'CUSTOM',
+    ],
+    default: 'AUTO_FROM_PRODUCT',
+  })
+  defaultPricingMode!:
+    | 'AUTO_FROM_PRODUCT'
+    | 'UNIT_PRICE'
+    | 'FIXED_PACKAGE_PRICE'
+    | 'PER_1000_PRICE'
+    | 'QUANTITY_BASED_PRICE'
+    | 'CUSTOM';
+
   @Prop({ type: Boolean, default: false })
   webhookEnabled!: boolean;
 
