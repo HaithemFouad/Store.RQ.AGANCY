@@ -71,6 +71,16 @@ export class Customer {
   @Prop({ type: Boolean, default: false })
   emailVerified!: boolean;
 
+  @Prop({ type: String, default: null, trim: true })
+  googleId?: string | null;
+
+  @Prop({
+    type: String,
+    enum: ['local', 'google', 'both'],
+    default: 'local',
+  })
+  authProvider!: 'local' | 'google' | 'both';
+
   @Prop({ type: String, default: '', trim: true })
   countryName!: string;
 
@@ -122,6 +132,42 @@ export class Customer {
 
   @Prop({ type: Boolean, default: false, index: true })
   kycVerified!: boolean;
+
+  @Prop({ type: Date, default: null, index: true })
+  securityBanUntil?: Date | null;
+
+  @Prop({ type: Boolean, default: false })
+  securityBanPermanent?: boolean;
+
+  @Prop({ type: String, default: null })
+  securityBanReason?: string | null;
+
+  @Prop({ type: String, default: null })
+  securityBanEndpoint?: string | null;
+
+  @Prop({ type: Date, default: null })
+  securityBanAt?: Date | null;
+
+  @Prop({ type: Number, default: 0 })
+  securityBanCount?: number;
+
+  @Prop({ type: Number, default: 0 })
+  tokenVersion!: number;
+
+  @Prop({ type: Number, default: 0 })
+  securityStrikes!: number;
+
+  @Prop({ type: Number, default: 0 })
+  securityLowStrikes!: number;
+
+  @Prop({ type: Date, default: null })
+  securityStrikesUpdatedAt?: Date | null;
+
+  @Prop({ type: Date, default: null, index: true })
+  lockedUntil?: Date | null;
+
+  @Prop({ type: [Date], default: [] })
+  highSeverityTimestamps!: Date[];
 
   @Prop({ type: Number, default: 0, min: 0, max: 90 })
   wholesaleDiscountPercent!: number;
@@ -219,3 +265,10 @@ export class Customer {
 export const CustomerSchema = SchemaFactory.createForClass(Customer);
 CustomerSchema.index({ status: 1, role: 1, tier: 1 });
 CustomerSchema.index({ createdAt: -1 });
+CustomerSchema.index(
+  { googleId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { googleId: { $type: 'string', $gt: '' } },
+  },
+);

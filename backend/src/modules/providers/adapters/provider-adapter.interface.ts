@@ -73,6 +73,32 @@ export interface ProviderCreateOrderInput {
 
 export type NormalizedProviderOrderStatus = 'accepted' | 'rejected' | 'pending';
 
+export type ProviderErrorCategory =
+  | 'retry'
+  | 'final_refund'
+  | 'admin_alert'
+  | 'unknown';
+
+export interface ProviderMappedError {
+  category: ProviderErrorCategory;
+  code?: number;
+  customerMessageAr: string;
+  internalMessage: string;
+}
+
+export interface ProviderAdapterCapabilities {
+  supportsBatchCheck: boolean;
+  supportsWebhook: boolean;
+  supportsUuidIdempotency: boolean;
+}
+
+export interface ProviderWebhookParseResult {
+  providerOrderIds: string[];
+  orderUuids: string[];
+  statusHint?: NormalizedProviderOrderStatus;
+  raw: unknown;
+}
+
 export interface ProviderCreateOrderResult {
   ok: boolean;
   orderUuid: string;
@@ -102,6 +128,8 @@ export interface ProviderWebhookEvent {
 
 export class ProviderAdapterError extends Error {
   readonly statusCode: number;
+  readonly providerCode?: number;
+  readonly errorCategory?: ProviderErrorCategory;
   readonly isRetryable: boolean;
   readonly isRateLimit: boolean;
   readonly isTimeout: boolean;
@@ -111,6 +139,8 @@ export class ProviderAdapterError extends Error {
     message: string,
     options?: {
       statusCode?: number;
+      providerCode?: number;
+      errorCategory?: ProviderErrorCategory;
       isRetryable?: boolean;
       isRateLimit?: boolean;
       isTimeout?: boolean;
@@ -120,6 +150,8 @@ export class ProviderAdapterError extends Error {
     super(message);
     this.name = 'ProviderAdapterError';
     this.statusCode = options?.statusCode ?? 502;
+    this.providerCode = options?.providerCode;
+    this.errorCategory = options?.errorCategory;
     this.isRetryable = options?.isRetryable ?? false;
     this.isRateLimit = options?.isRateLimit ?? false;
     this.isTimeout = options?.isTimeout ?? false;
@@ -129,6 +161,20 @@ export class ProviderAdapterError extends Error {
 
 export interface IProviderAdapter {
   readonly adapterType: ProviderAdapterType;
+  readonly capabilities?: ProviderAdapterCapabilities;
+
+  mapStatus?(rawStatus: unknown): NormalizedProviderOrderStatus;
+
+  mapError?(rawOrCode: unknown): ProviderMappedError;
+
+  parseWebhook?(body: unknown, rawBody?: string): ProviderWebhookParseResult;
+
+  verifyWebhook?(
+    headers: Record<string, string | string[] | undefined>,
+    rawBody: Buffer | string,
+    webhookSecret: string,
+    signatureConfig?: Record<string, unknown> | null,
+  ): boolean;
 
   checkConnection(ctx: ProviderAdapterContext): Promise<{
     ok: boolean;

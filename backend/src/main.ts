@@ -6,9 +6,12 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
+import { json, text, urlencoded } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
+import { SecurityBanService } from './common/security/security-ban.service';
+import { SecurityEventsService } from './common/security/security-events.service';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
@@ -16,7 +19,7 @@ async function bootstrap() {
   const configService = app.get(ConfigService);
 
   const uploadsRoot = join(process.cwd(), 'uploads');
-  for (const sub of ['avatars', 'banners', 'products']) {
+  for (const sub of ['avatars', 'banners', 'products', 'receipts']) {
     const dir = join(uploadsRoot, sub);
     if (!existsSync(dir)) {
       mkdirSync(dir, { recursive: true });
@@ -40,6 +43,9 @@ async function bootstrap() {
       res.setHeader('X-Content-Type-Options', 'nosniff');
     },
   });
+  app.use(json({ limit: '1mb' }));
+  app.use(urlencoded({ extended: true, limit: '1mb' }));
+  app.use(text({ limit: '100kb', type: ['text/plain', 'text/*'] }));
   app.use(cookieParser());
 
   const corsOrigins = configService.get<string[]>('corsOrigins') || [
@@ -73,7 +79,12 @@ async function bootstrap() {
     }),
   );
 
-  app.useGlobalFilters(new AllExceptionsFilter());
+  app.useGlobalFilters(
+    new AllExceptionsFilter(
+      app.get(SecurityBanService),
+      app.get(SecurityEventsService),
+    ),
+  );
 
   if (configService.get<string>('nodeEnv') !== 'production') {
     const swaggerConfig = new DocumentBuilder()

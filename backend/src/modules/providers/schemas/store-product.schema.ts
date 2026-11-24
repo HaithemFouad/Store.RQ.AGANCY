@@ -82,6 +82,16 @@ export class StoreProduct {
   @Prop({ type: Number, required: true, default: 0, min: 0 })
   profitMarginPct!: number;
 
+  @Prop({
+    type: String,
+    enum: ['MARKUP', 'MARGIN', 'FIXED_USD'],
+    default: 'MARKUP',
+  })
+  profitMode!: 'MARKUP' | 'MARGIN' | 'FIXED_USD';
+
+  @Prop({ type: String, default: null, trim: true })
+  rateSnapshot!: string | null;
+
   @Prop({ type: Number, required: true, default: 0, min: 0 })
   sellPrice!: number;
 

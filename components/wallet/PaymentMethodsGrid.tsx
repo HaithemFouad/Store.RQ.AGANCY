@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { SafeTextInput } from "@/components/ui/SafeTextInput";
 import { PaymentMethodCard } from "@/components/wallet/PaymentMethodCard";
 import type {
   CustomerPaymentMethod,
@@ -54,10 +55,11 @@ export function PaymentMethodsGrid({ methods }: PaymentMethodsGridProps) {
             <span className="material-symbols-outlined absolute right-3 top-1/2 -translate-y-1/2 text-on-surface-variant text-[18px]">
               search
             </span>
-            <input
+            <SafeTextInput
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onValueChange={setSearchQuery}
+              maxLength={60}
               placeholder="ابحث عن وسيلة دفع (فودافون، انستاباي، USDT...)"
               className="w-full bg-surface-container border border-secondary-container/40 focus:border-primary-container rounded-xl py-2 pr-9 pl-3 text-xs text-on-surface placeholder:text-on-surface-variant/70 focus:outline-none"
             />
@@ -93,7 +95,7 @@ export function PaymentMethodsGrid({ methods }: PaymentMethodsGridProps) {
 
       {/* Responsive Payment Method Cards Grid */}
       {filteredMethods.length > 0 ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
           {filteredMethods.map((method) => (
             <PaymentMethodCard key={method.id} method={method} />
           ))}

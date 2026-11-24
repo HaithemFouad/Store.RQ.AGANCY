@@ -10,6 +10,10 @@ import {
 } from "@/components/admin/store/StoreBadges";
 import { SafeImage } from "@/components/store/SafeImage";
 import {
+  formatAdminSinglePriceUsd,
+  resolveAdminUsdToEgpRate,
+} from "@/lib/utils/admin-pricing";
+import {
   AdminProductsApiError,
   bulkUpdateAdminProductsApi,
   deleteOrArchiveAdminProductApi,
@@ -51,14 +55,19 @@ export default function AdminAllProductsPage() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [targetProduct, setTargetProduct] = useState<StoreProduct | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [usdToEgpRate, setUsdToEgpRate] = useState<number | null>(null);
 
   const refreshData = useCallback(async () => {
     setLoading(true);
     setErrorMessage(null);
     try {
-      const res = await fetchAdminProductsApi();
+      const [res, rate] = await Promise.all([
+        fetchAdminProductsApi(),
+        resolveAdminUsdToEgpRate(),
+      ]);
       setSections(res.sections);
       setProducts(res.products);
+      setUsdToEgpRate(rate);
     } catch (err) {
       setSections([]);
       setProducts([]);
@@ -467,7 +476,7 @@ export default function AdminAllProductsPage() {
                     ? `${product.servers?.length ?? 0} سيرفرات`
                     : product.pricingType === "packages"
                       ? `${product.packages?.length ?? 0} باقات`
-                      : `${product.singlePrice?.sellPrice ?? 0} ج.م`;
+                      : formatAdminSinglePriceUsd(product, usdToEgpRate);
                 return (
                   <tr
                     key={product.id}

@@ -105,6 +105,31 @@ export function formatScaledHalfUpDecimal(
 }
 
 /**
+ * Formats a scaled BigInt (10^24) rounding UP (ceiling) to `decimals` (0..8) decimal places.
+ * Ensures selling prices never round down to 0 or below cost.
+ */
+export function formatScaledCeilDecimal(
+  scaled: bigint,
+  decimals: number,
+): string {
+  if (scaled <= 0n) {
+    const safeDecimals = Math.min(8, Math.max(0, Math.trunc(decimals)));
+    return safeDecimals === 0 ? '0' : `0.${'0'.repeat(safeDecimals)}`;
+  }
+  const safeDecimals = Math.min(8, Math.max(0, Math.trunc(decimals)));
+  const targetScale = 10n ** BigInt(safeDecimals);
+  const divisor = DECIMAL_SCALE / targetScale;
+  const ceiledUnits = (scaled + divisor - 1n) / divisor;
+
+  if (safeDecimals === 0) {
+    return ceiledUnits.toString();
+  }
+  const intPart = ceiledUnits / targetScale;
+  const fracPart = ceiledUnits % targetScale;
+  return `${intPart.toString()}.${fracPart.toString().padStart(safeDecimals, '0')}`;
+}
+
+/**
  * Compares two decimal prices accurately (preserving tiny values like 0.0000141 vs 0.0000145).
  */
 export function areDecimalPricesEqual(
@@ -306,4 +331,276 @@ export function calculateSellPriceDecimal(
   const sellScaled =
     (parsedCost.scaled * factorScaled) / (HUNDRED * DECIMAL_SCALE);
   return Number(formatScaledHalfUpDecimal(sellScaled, decimals));
+}
+
+/**
+ * Formats a provider money decimal string using pure BigInt/string half-up rounding (NO Number/toFixed):
+ * - >= 0.01: rounded half-up to 3 decimal places (e.g. "0.8286932335" -> "0.829", "12" -> "12.000")
+ * - > 0 and < 0.01: rounded half-up to 3 significant digits (e.g. "0.0000150671497" -> "0.0000151")
+ * - Suffix: "$" for USD, otherwise the currency code itself.
+ */
+export function formatProviderMoney(
+  amountStr: string | null | undefined,
+  currency: string | null | undefined,
+): string | null {
+  const normalized = normalizeDecimalInput(amountStr);
+  const cleanCurrency = currency?.trim().toUpperCase();
+  if (normalized === null || !cleanCurrency) return null;
+
+  const { scaled } = parseDecimalToScaled(normalized, 'amountStr');
+  const threshold = DECIMAL_SCALE / 100n; // 0.01
+  let formattedNumber: string;
+
+  if (scaled === 0n) {
+    formattedNumber = '0.000';
+  } else if (scaled >= threshold) {
+    formattedNumber = formatScaledHalfUpDecimal(scaled, 3);
+  } else {
+    // Find leading zeros after decimal point: e.g. "0.000015067" -> frac = "000015067"
+    const [, frac = ''] = normalized.split('.');
+    const firstNonZeroIdx = frac.search(/[1-9]/);
+    if (firstNonZeroIdx === -1) {
+      formattedNumber = '0.000';
+    } else {
+      const decimalsNeeded = Math.min(20, firstNonZeroIdx + 3);
+      formattedNumber = formatScaledHalfUpDecimal(scaled, decimalsNeeded);
+    }
+  }
+
+  const unitSuffix = cleanCurrency === 'USD' ? '$' : cleanCurrency;
+  return `${formattedNumber} ${unitSuffix}`;
+}
+
+export type ProviderProfitMode = 'MARKUP' | 'MARGIN' | 'FIXED_USD';
+
+export interface CalculateStoreImportPricingInput {
+  pricingType: ProviderPricingType;
+  baseAmountRaw: string | number;
+  providerCurrency: string;
+  quantity?: number;
+  allowedQuantities?: number[];
+  costRatePerUsd: string | number;
+  providerCurrencyRatePerUsd?: string | number | null;
+  profitMode: ProviderProfitMode;
+  profitPct: string | number;
+  minProfitEgp?: string | number | null;
+  storeCurrency?: string;
+}
+
+export interface CalculateStoreImportPricingResult {
+  pricingType: ProviderPricingType;
+  providerCurrency: string;
+  unitCostOriginalRaw: string;
+  quantityUsed: number;
+  totalCostOriginalRaw: string;
+  totalCostDisplay: string | null;
+  costRatePerUsd: string;
+  unitCostEgp: string;
+  totalCostEgp: string;
+  profitMode: ProviderProfitMode;
+  profitPct: string;
+  totalSellEgp: string;
+  unitSellEgp: string;
+  totalSellOriginalRaw: string;
+  totalSellOriginalDisplay: string | null;
+  profitOriginalRaw: string;
+  profitOriginalDisplay: string | null;
+  profitEgp: string;
+  effectiveMarginPct: string;
+  effectiveMarkupPct: string;
+  warnings: string[];
+}
+
+/**
+ * Pure BigInt decimal calculation for importing a provider product into the store.
+ * - MARKUP: sell = cost * (1 + p/100)
+ * - MARGIN: sell = cost / (1 - p/100), rejecting p >= 100
+ * - totalSellEgp is always ceiled to 2 decimals.
+ * - unitSellEgp is ceiled to 8 decimals (`totalSellEgp / quantityUsed`).
+ * - Rejects if totalSellEgp <= 0 or totalSellEgp < totalCostEgp.
+ */
+export function calculateStoreProductImportPricing(
+  input: CalculateStoreImportPricingInput,
+): CalculateStoreImportPricingResult {
+  const storeCurrency = (input.storeCurrency || 'EGP').trim().toUpperCase();
+  const providerCurrency = input.providerCurrency.trim().toUpperCase();
+  const parsedBase = parseDecimalToScaled(input.baseAmountRaw, 'baseAmountRaw');
+  const parsedMargin = parseDecimalToScaled(input.profitPct, 'profitPct');
+  const parsedRate = parseDecimalToScaled(input.costRatePerUsd, 'costRatePerUsd');
+
+  if (parsedRate.scaled <= 0n) {
+    throw new BadRequestException('سعر الصرف المستخدم يجب أن يكون أكبر من الصفر.');
+  }
+
+  if (input.profitMode === 'MARGIN' && parsedMargin.scaled >= HUNDRED * DECIMAL_SCALE) {
+    throw new BadRequestException(
+      'نسبة هامش الربح (MARGIN) يجب أن تكون أقل من 100%.',
+    );
+  }
+
+  const origCost = calculateOriginalCostDecimal({
+    pricingType: input.pricingType,
+    baseAmount: parsedBase.raw,
+    quantity: input.quantity,
+    allowedQuantities: input.allowedQuantities,
+  });
+
+  const convertedTotal = convertProviderCostToStoreCurrency({
+    amountInProviderCurrency: origCost.amountRaw,
+    providerCurrency,
+    storeCurrency,
+    storeRatePerUsd: parsedRate.raw,
+    providerCurrencyRatePerUsd: input.providerCurrencyRatePerUsd,
+    targetDecimals: 8,
+  });
+
+  if (!convertedTotal) {
+    throw new BadRequestException(
+      `تعذر تحويل التكلفة من (${providerCurrency}) إلى (${storeCurrency})؛ يرجى التأكد من سعر الصرف.`,
+    );
+  }
+
+  const totalCostEgpScaled = parseDecimalToScaled(
+    convertedTotal.storeCostRaw,
+    'totalCostEgp',
+  ).scaled;
+
+  if (totalCostEgpScaled <= 0n) {
+    throw new BadRequestException('التكلفة المحسوبة يجب أن تكون أكبر من الصفر.');
+  }
+
+  const qtyBig = BigInt(origCost.quantityUsed);
+  const unitCostEgpScaled = totalCostEgpScaled / qtyBig;
+  const unitCostEgp = formatScaledHalfUpDecimal(unitCostEgpScaled, 8);
+  const totalCostEgp = formatScaledHalfUpDecimal(totalCostEgpScaled, 8);
+
+  const hundredScaled = HUNDRED * DECIMAL_SCALE;
+  let rawSellScaled: bigint;
+  const warnings: string[] = [];
+
+  if (parsedMargin.scaled === 0n) {
+    warnings.push('قيمة الربح تساوي 0؛ لن يتم تحقيق هامش ربح على هذا المنتج.');
+  }
+
+  if (input.profitMode === 'MARKUP') {
+    const factorScaled = hundredScaled + parsedMargin.scaled;
+    rawSellScaled = (totalCostEgpScaled * factorScaled) / hundredScaled;
+  } else if (input.profitMode === 'MARGIN') {
+    const denomScaled = hundredScaled - parsedMargin.scaled;
+    rawSellScaled = (totalCostEgpScaled * hundredScaled) / denomScaled;
+  } else {
+    // FIXED_USD: add fixed USD profit converted to store EGP using costRatePerUsd
+    const fixedProfitEgpScaled =
+      (parsedMargin.scaled * parsedRate.scaled) / DECIMAL_SCALE;
+    rawSellScaled = totalCostEgpScaled + fixedProfitEgpScaled;
+  }
+
+  if (input.minProfitEgp !== undefined && input.minProfitEgp !== null && String(input.minProfitEgp).trim() !== '') {
+    const minProfitParsed = parseDecimalToScaled(input.minProfitEgp, 'minProfitEgp');
+    const minSellScaled = totalCostEgpScaled + minProfitParsed.scaled;
+    if (minSellScaled > rawSellScaled) {
+      rawSellScaled = minSellScaled;
+    }
+  }
+
+  const totalSellEgp = formatScaledCeilDecimal(rawSellScaled, 2);
+  const totalSellCeiledScaled = parseDecimalToScaled(totalSellEgp, 'totalSellEgp').scaled;
+
+  if (totalSellCeiledScaled <= 0n) {
+    throw new BadRequestException('سعر البيع المحسوب يجب أن يكون أكبر من الصفر.');
+  }
+
+  if (totalSellCeiledScaled < totalCostEgpScaled) {
+    throw new BadRequestException(
+      'سعر البيع المحسوب أقل من التكلفة الفعلية؛ يرجى زيادة نسبة الربح.',
+    );
+  }
+
+  // unitSellEgp = ceil8(totalSellEgp / quantityUsed)
+  const unitSellScaled =
+    origCost.pricingType === 'FIXED_PACKAGE_PRICE'
+      ? totalSellCeiledScaled
+      : (totalSellCeiledScaled + qtyBig - 1n) / qtyBig;
+  const unitSellEgp =
+    origCost.pricingType === 'FIXED_PACKAGE_PRICE'
+      ? totalSellEgp
+      : formatScaledCeilDecimal(unitSellScaled, 8);
+
+  const profitScaled = totalSellCeiledScaled - totalCostEgpScaled;
+  const profitEgp = formatScaledHalfUpDecimal(profitScaled, 2);
+
+  // Original currency sell & profit (for display without frontend Number math)
+  const totalCostOrigScaled = parseDecimalToScaled(
+    origCost.amountRaw,
+    'totalCostOriginalRaw',
+  ).scaled;
+  let totalSellOrigScaled: bigint;
+  if (input.profitMode === 'MARKUP') {
+    totalSellOrigScaled =
+      (totalCostOrigScaled * (hundredScaled + parsedMargin.scaled)) /
+      hundredScaled;
+  } else if (input.profitMode === 'MARGIN') {
+    totalSellOrigScaled =
+      (totalCostOrigScaled * hundredScaled) /
+      (hundredScaled - parsedMargin.scaled);
+  } else {
+    totalSellOrigScaled = totalCostOrigScaled + parsedMargin.scaled;
+  }
+  const profitOrigScaled =
+    totalSellOrigScaled > totalCostOrigScaled
+      ? totalSellOrigScaled - totalCostOrigScaled
+      : 0n;
+  const totalSellOriginalRaw = formatScaledExact(totalSellOrigScaled);
+  const profitOriginalRaw = formatScaledExact(profitOrigScaled);
+  const totalSellOriginalDisplay = formatProviderMoney(
+    totalSellOriginalRaw,
+    providerCurrency,
+  );
+  const profitOriginalDisplay = formatProviderMoney(
+    profitOriginalRaw,
+    providerCurrency,
+  );
+
+  // effectiveMarkupPct = profit / cost * 100
+  const markupScaled = (profitScaled * hundredScaled) / totalCostEgpScaled;
+  // effectiveMarginPct = profit / sell * 100
+  const marginScaled = (profitScaled * hundredScaled) / totalSellCeiledScaled;
+
+  return {
+    pricingType: origCost.pricingType,
+    providerCurrency,
+    unitCostOriginalRaw: parsedBase.raw,
+    quantityUsed: origCost.quantityUsed,
+    totalCostOriginalRaw: origCost.amountRaw,
+    totalCostDisplay: formatProviderMoney(origCost.amountRaw, providerCurrency),
+    costRatePerUsd: parsedRate.raw,
+    unitCostEgp,
+    totalCostEgp,
+    profitMode: input.profitMode,
+    profitPct: parsedMargin.raw,
+    totalSellEgp,
+    unitSellEgp,
+    totalSellOriginalRaw,
+    totalSellOriginalDisplay,
+    profitOriginalRaw,
+    profitOriginalDisplay,
+    profitEgp,
+    effectiveMarginPct: formatScaledHalfUpDecimal(marginScaled, 2),
+    effectiveMarkupPct: formatScaledHalfUpDecimal(markupScaled, 2),
+    warnings,
+  };
+}
+
+/**
+ * Computes order total in store currency: ceil2(unitSellEgp * quantity).
+ * Identical rule to frontend `multiplyStoreAmountCeil2` in `lib/utils/currency-conversion.ts`.
+ */
+export function calculateOrderTotalCeil2(
+  unitSellEgp: string | number,
+  quantity: number,
+): string {
+  const safeQty = Number.isInteger(quantity) && quantity >= 1 ? quantity : 1;
+  const parsedUnit = parseDecimalToScaled(unitSellEgp, 'unitSellEgp');
+  const totalScaled = parsedUnit.scaled * BigInt(safeQty);
+  return formatScaledCeilDecimal(totalScaled, 2);
 }

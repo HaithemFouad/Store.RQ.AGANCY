@@ -1,30 +1,53 @@
 "use client";
 
-import {
-  calculateProfitAndMargin,
-  generateTempId,
-} from "@/lib/mock/admin-store";
+import { generateTempId } from "@/lib/mock/admin-store";
 import type { ProductPackage } from "@/lib/types/admin-store";
+
+interface ProviderOption {
+  id: string;
+  name: string;
+}
 
 interface PackagesTableProps {
   packages: ProductPackage[];
   onChange: (nextPackages: ProductPackage[]) => void;
+  usdToEgpRate?: number | null;
+  providers?: ProviderOption[];
 }
 
-export function PackagesTable({ packages, onChange }: PackagesTableProps) {
+function roundNum(val: number, decimals: number): number {
+  return Number(val.toFixed(decimals));
+}
+
+export function PackagesTable({
+  packages,
+  onChange,
+  usdToEgpRate,
+  providers = [],
+}: PackagesTableProps) {
+  const effectiveRate = usdToEgpRate && usdToEgpRate > 0 ? usdToEgpRate : 50;
   const sorted = packages.slice().sort((a, b) => a.order - b.order);
 
   const normalize = (list: ProductPackage[]) =>
     list.map((pkg, idx) => ({ ...pkg, order: idx + 1 }));
 
   const handleAddPackage = () => {
+    const defaultCostUsd = 1;
+    const defaultProfitPct = 25;
+    const defaultTotalUsd = roundNum(
+      defaultCostUsd * (1 + defaultProfitPct / 100),
+      4
+    );
     const newPkg: ProductPackage = {
       id: generateTempId("pkg"),
       name: `باقة جديدة ${sorted.length + 1}`,
       amount: "100 وحدة",
       bonus: "",
-      sellPrice: 100,
-      costPrice: 85,
+      providerCostUsd: defaultCostUsd,
+      profitPct: defaultProfitPct,
+      totalUsd: defaultTotalUsd,
+      costPrice: roundNum(defaultCostUsd * effectiveRate, 2),
+      sellPrice: roundNum(defaultTotalUsd * effectiveRate, 2),
       fulfillment: "auto",
       isActive: true,
       order: sorted.length + 1,
@@ -34,6 +57,28 @@ export function PackagesTable({ packages, onChange }: PackagesTableProps) {
 
   const handleUpdate = (id: string, patch: Partial<ProductPackage>) => {
     onChange(sorted.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  };
+
+  const handleUsdOrProfitChange = (
+    pkg: ProductPackage,
+    nextCostUsd: number,
+    nextProfitPct: number
+  ) => {
+    const safeCost = Math.max(0, nextCostUsd);
+    const safePct = Math.max(0, nextProfitPct);
+    const totalUsd = roundNum(
+      safeCost * (1 + safePct / 100),
+      safeCost > 0 && safeCost < 1 ? 6 : 3
+    );
+    const costEgp = roundNum(safeCost * effectiveRate, 4);
+    const sellEgp = roundNum(totalUsd * effectiveRate, 2);
+    handleUpdate(pkg.id, {
+      providerCostUsd: safeCost,
+      profitPct: safePct,
+      totalUsd,
+      costPrice: costEgp,
+      sellPrice: sellEgp,
+    });
   };
 
   const handleMove = (index: number, direction: "up" | "down") => {
@@ -51,7 +96,7 @@ export function PackagesTable({ packages, onChange }: PackagesTableProps) {
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-label-md font-bold text-on-surface">
           جدول الباقات والأسعار ({sorted.length} باقة)
         </p>
@@ -71,27 +116,45 @@ export function PackagesTable({ packages, onChange }: PackagesTableProps) {
         </div>
       ) : (
         <div className="overflow-x-auto rounded-2xl border border-surface-container-highest/60 bg-surface-container">
-          <table className="w-full text-right text-body-sm min-w-[760px]">
+          <table className="w-full text-right text-body-sm min-w-[960px]">
             <thead className="bg-surface-container-low text-secondary text-[11px] font-bold">
               <tr>
                 <th className="py-2.5 px-3">الترتيب</th>
                 <th className="py-2.5 px-3">اسم الباقة</th>
                 <th className="py-2.5 px-3">الكمية / القيمة</th>
-                <th className="py-2.5 px-3">البونص</th>
-                <th className="py-2.5 px-3">سعر البيع (ج.م)</th>
-                <th className="py-2.5 px-3">التكلفة (ج.م)</th>
-                <th className="py-2.5 px-3">الربح والهامش</th>
-                <th className="py-2.5 px-3">التنفيذ</th>
+                <th className="py-2.5 px-3">سعر المزود ($)</th>
+                <th className="py-2.5 px-3">نسبة الربح (%)</th>
+                <th className="py-2.5 px-3">الإجمالي ($)</th>
+                <th className="py-2.5 px-3">السعر النهائي (ج.م)</th>
+                <th className="py-2.5 px-3">التنفيذ والمزود</th>
                 <th className="py-2.5 px-3">الحالة</th>
                 <th className="py-2.5 px-3">حذف</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-surface-container-highest/40">
               {sorted.map((pkg, idx) => {
-                const { profit, marginPct } = calculateProfitAndMargin(
-                  pkg.sellPrice,
-                  pkg.costPrice
-                );
+                const derivedCostUsd =
+                  typeof pkg.providerCostUsd === "number"
+                    ? pkg.providerCostUsd
+                    : roundNum((pkg.costPrice || 0) / effectiveRate, 4);
+                const derivedProfitPct =
+                  typeof pkg.profitPct === "number"
+                    ? pkg.profitPct
+                    : pkg.costPrice > 0
+                      ? roundNum(
+                          ((pkg.sellPrice - pkg.costPrice) / pkg.costPrice) *
+                            100,
+                          2
+                        )
+                      : 0;
+                const derivedTotalUsd =
+                  typeof pkg.totalUsd === "number"
+                    ? pkg.totalUsd
+                    : roundNum(
+                        derivedCostUsd * (1 + derivedProfitPct / 100),
+                        derivedCostUsd > 0 && derivedCostUsd < 1 ? 6 : 3
+                      );
+
                 return (
                   <tr key={pkg.id} className="hover:bg-surface-container-high/30">
                     <td className="py-2 px-3">
@@ -145,13 +208,19 @@ export function PackagesTable({ packages, onChange }: PackagesTableProps) {
 
                     <td className="py-2 px-2">
                       <input
-                        type="text"
-                        value={pkg.bonus ?? ""}
+                        type="number"
+                        min={0}
+                        step="0.0001"
+                        dir="ltr"
+                        value={derivedCostUsd}
                         onChange={(e) =>
-                          handleUpdate(pkg.id, { bonus: e.target.value })
+                          handleUsdOrProfitChange(
+                            pkg,
+                            Number(e.target.value) || 0,
+                            derivedProfitPct
+                          )
                         }
-                        placeholder="اختياري"
-                        className="w-24 h-9 px-2.5 rounded-lg bg-surface-container-low text-on-surface border border-surface-container-highest text-[12px]"
+                        className="w-24 h-9 px-2 rounded-lg bg-surface-container-low text-on-surface font-mono border border-surface-container-highest text-[12px]"
                       />
                     </td>
 
@@ -160,73 +229,113 @@ export function PackagesTable({ packages, onChange }: PackagesTableProps) {
                         type="number"
                         min={0}
                         step="0.5"
+                        dir="ltr"
+                        value={derivedProfitPct}
+                        onChange={(e) =>
+                          handleUsdOrProfitChange(
+                            pkg,
+                            derivedCostUsd,
+                            Number(e.target.value) || 0
+                          )
+                        }
+                        className="w-20 h-9 px-2 rounded-lg bg-surface-container-low text-primary-container font-bold font-mono border border-surface-container-highest text-[12px]"
+                      />
+                    </td>
+
+                    <td className="py-2 px-3 whitespace-nowrap">
+                      <bdi
+                        dir="ltr"
+                        className="font-bold font-mono text-[12px] text-primary-container"
+                      >
+                        {derivedTotalUsd} $
+                      </bdi>
+                    </td>
+
+                    <td className="py-2 px-2">
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        dir="ltr"
                         value={pkg.sellPrice}
                         onChange={(e) =>
                           handleUpdate(pkg.id, {
                             sellPrice: Number(e.target.value) || 0,
                           })
                         }
-                        className="w-20 h-9 px-2 rounded-lg bg-surface-container-low text-primary-container font-bold border border-surface-container-highest text-[12px]"
+                        className="w-24 h-9 px-2 rounded-lg bg-surface-container-low text-tertiary font-bold font-mono border border-surface-container-highest text-[12px]"
                       />
                     </td>
 
                     <td className="py-2 px-2">
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.5"
-                        value={pkg.costPrice}
-                        onChange={(e) =>
-                          handleUpdate(pkg.id, {
-                            costPrice: Number(e.target.value) || 0,
-                          })
-                        }
-                        className="w-20 h-9 px-2 rounded-lg bg-surface-container-low text-on-surface border border-surface-container-highest text-[12px]"
-                      />
-                    </td>
-
-                    <td className="py-2 px-3 whitespace-nowrap">
-                      <span
-                        className={`font-bold text-[12px] ${
-                          profit >= 0 ? "text-tertiary" : "text-error"
-                        }`}
-                      >
-                        {profit} ج.م ({marginPct}%)
-                      </span>
-                    </td>
-
-                    <td className="py-2 px-2">
-                      <select
-                        value={pkg.fulfillment}
-                        onChange={(e) =>
-                          handleUpdate(pkg.id, {
-                            fulfillment: e.target.value as "auto" | "manual",
-                          })
-                        }
-                        className="h-9 px-2 rounded-lg bg-surface-container-low text-on-surface border border-surface-container-highest text-[12px]"
-                      >
-                        <option value="auto">تلقائي</option>
-                        <option value="manual">يدوي</option>
-                      </select>
+                      <div className="flex flex-col gap-1 min-w-[150px]">
+                        <select
+                          value={pkg.fulfillment}
+                          onChange={(e) =>
+                            handleUpdate(pkg.id, {
+                              fulfillment: e.target.value as "auto" | "manual",
+                            })
+                          }
+                          className="h-8 px-2 rounded-lg bg-surface-container-low text-on-surface border border-surface-container-highest text-[11px]"
+                        >
+                          <option value="auto">تلقائي (مربوط بمزود)</option>
+                          <option value="manual">يدوي</option>
+                        </select>
+                        {pkg.fulfillment === "auto" && (
+                          <div className="flex gap-1">
+                            {providers.length > 0 && (
+                              <select
+                                value={pkg.providerId ?? ""}
+                                onChange={(e) => {
+                                  const prov = providers.find(
+                                    (pr) => pr.id === e.target.value
+                                  );
+                                  handleUpdate(pkg.id, {
+                                    providerId: e.target.value || undefined,
+                                    providerName: prov?.name,
+                                  });
+                                }}
+                                className="h-7 px-1.5 rounded bg-surface-container-low text-secondary border border-surface-container-highest text-[10px] max-w-[90px]"
+                              >
+                                <option value="">مزود المنتج</option>
+                                {providers.map((pr) => (
+                                  <option key={pr.id} value={pr.id}>
+                                    {pr.name}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            <input
+                              type="text"
+                              dir="ltr"
+                              value={pkg.externalProductId ?? ""}
+                              onChange={(e) =>
+                                handleUpdate(pkg.id, {
+                                  externalProductId: e.target.value,
+                                })
+                              }
+                              placeholder="ID المزود"
+                              className="h-7 px-1.5 rounded bg-surface-container-low text-on-surface border border-surface-container-highest text-[10px] font-mono w-20"
+                            />
+                          </div>
+                        )}
+                      </div>
                     </td>
 
                     <td className="py-2 px-3">
                       <button
                         type="button"
-                        role="switch"
-                        aria-checked={pkg.isActive}
                         onClick={() =>
                           handleUpdate(pkg.id, { isActive: !pkg.isActive })
                         }
-                        className={`w-10 h-5 rounded-full relative transition-colors cursor-pointer ${
-                          pkg.isActive
-                            ? "bg-tertiary"
-                            : "bg-surface-container-highest"
+                        aria-label={`تبديل حالة ${pkg.name}`}
+                        className={`w-9 h-5 rounded-full transition-colors relative cursor-pointer ${
+                          pkg.isActive ? "bg-tertiary" : "bg-surface-bright"
                         }`}
                       >
                         <span
-                          className={`absolute top-0.5 w-4 h-4 rounded-full bg-surface-container-lowest transition-all ${
-                            pkg.isActive ? "left-0.5" : "right-0.5"
+                          className={`absolute top-0.5 w-4 h-4 rounded-full bg-on-primary transition-all ${
+                            pkg.isActive ? "right-0.5" : "left-0.5"
                           }`}
                         />
                       </button>
@@ -236,8 +345,8 @@ export function PackagesTable({ packages, onChange }: PackagesTableProps) {
                       <button
                         type="button"
                         onClick={() => handleDelete(pkg.id)}
-                        aria-label="حذف الباقة"
-                        className="p-1.5 rounded-lg text-secondary hover:text-error hover:bg-surface-container-high cursor-pointer"
+                        aria-label={`حذف ${pkg.name}`}
+                        className="p-1.5 rounded-lg bg-error-container/30 text-error hover:bg-error-container/50 cursor-pointer"
                       >
                         <span className="material-symbols-outlined text-[16px]">
                           delete

@@ -1,12 +1,14 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
+  IsArray,
   IsBoolean,
   IsIn,
   IsInt,
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   Max,
   MaxLength,
   Min,
@@ -47,6 +49,7 @@ export class CreateProviderDto {
 
   @ApiPropertyOptional({
     enum: [
+      'client-api-v1',
       'top1store',
       'technorex_compatible',
       'smm_v2',
@@ -56,6 +59,7 @@ export class CreateProviderDto {
   })
   @IsOptional()
   @IsIn([
+    'client-api-v1',
     'top1store',
     'technorex_compatible',
     'smm_v2',
@@ -63,6 +67,43 @@ export class CreateProviderDto {
     'manual',
   ])
   adapterType?: ProviderAdapterType;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  )
+  @IsString()
+  @Matches(/^[a-z0-9-]+$/, {
+    message: 'المعرف (slug) يجب أن يحتوي على أحرف إنجليزية صغيرة وأرقام وشرطة فقط.',
+  })
+  @MaxLength(60)
+  slug?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  adapterKey?: string;
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  ipAllowList?: string[];
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  lowBalanceThreshold?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(6000)
+  rateLimitPerMinute?: number;
 
   @ApiPropertyOptional({
     enum: ['api-token', 'bearer', 'query', 'key_secret', 'hmac'],
@@ -385,6 +426,50 @@ export class UpsertProviderMappingDto {
   isEnabled?: boolean;
 }
 
+export class PreviewProviderProductImportDto {
+  @ApiProperty()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(120)
+  externalProductId!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Transform(({ value }) =>
+    value !== undefined && value !== null ? String(value).trim() : undefined,
+  )
+  @IsString()
+  costRatePerUsd?: string;
+
+  @ApiProperty({ enum: ['MARKUP', 'MARGIN', 'FIXED_USD'] })
+  @IsIn(['MARKUP', 'MARGIN', 'FIXED_USD'], {
+    message: 'نوع الربح مطلوب (MARKUP أو MARGIN أو FIXED_USD).',
+  })
+  profitMode!: 'MARKUP' | 'MARGIN' | 'FIXED_USD';
+
+  @ApiProperty()
+  @IsNumber({}, { message: 'قيمة الربح مطلوبة.' })
+  @Min(0, { message: 'قيمة الربح يجب أن تكون >= 0.' })
+  @Max(100000)
+  profitPct!: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Transform(({ value }) =>
+    value !== undefined && value !== null && String(value).trim() !== ''
+      ? String(value).trim()
+      : undefined,
+  )
+  @IsString()
+  minProfitEgp?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  quantity?: number;
+}
+
 export class AddProviderProductToStoreDto {
   @ApiProperty()
   @IsString()
@@ -397,6 +482,36 @@ export class AddProviderProductToStoreDto {
   @Min(0)
   @Max(1000)
   profitMarginPct!: number;
+
+  @ApiProperty({ enum: ['MARKUP', 'MARGIN', 'FIXED_USD'] })
+  @IsIn(['MARKUP', 'MARGIN', 'FIXED_USD'], {
+    message: 'نوع الربح مطلوب (MARKUP أو MARGIN أو FIXED_USD).',
+  })
+  profitMode!: 'MARKUP' | 'MARGIN' | 'FIXED_USD';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Transform(({ value }) =>
+    value !== undefined && value !== null ? String(value).trim() : undefined,
+  )
+  @IsString()
+  costRatePerUsd?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Transform(({ value }) =>
+    value !== undefined && value !== null && String(value).trim() !== ''
+      ? String(value).trim()
+      : undefined,
+  )
+  @IsString()
+  minProfitEgp?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  quantity?: number;
 
   @ApiPropertyOptional()
   @IsOptional()

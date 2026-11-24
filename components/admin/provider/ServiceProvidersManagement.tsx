@@ -541,7 +541,7 @@ export function ServiceProvidersManagement() {
                   key={p.id}
                   className="p-4 sm:p-5 rounded-2xl bg-surface-container border border-surface-container-highest/60 hover:border-primary-container/40 transition-colors"
                 >
-                  <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+                  <div className="flex flex-col gap-4">
                     {/* Info */}
                     <div className="space-y-2 min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
@@ -642,7 +642,7 @@ export function ServiceProvidersManagement() {
                     </div>
 
                     {/* Actions */}
-                    <div className="flex flex-wrap items-center gap-2 shrink-0 border-t border-surface-container-highest/40 pt-3 xl:border-t-0 xl:pt-0">
+                    <div className="flex flex-wrap items-center gap-2 border-t border-surface-container-highest/40 pt-3">
                       {isApiProvider && (
                         <>
                           <button
@@ -752,6 +752,16 @@ export function ServiceProvidersManagement() {
                       >
                         {p.status === "active" ? "تعطيل" : "تفعيل"}
                       </button>
+
+                      <Link
+                        href={`/admin/provider/${p.id}`}
+                        className="h-9 px-3 rounded-xl bg-primary-container/15 text-primary-container hover:bg-primary-container/25 font-bold text-[12px] flex items-center gap-1.5"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">
+                          webhook
+                        </span>
+                        الويب هوك والتوافق
+                      </Link>
 
                       <button
                         type="button"

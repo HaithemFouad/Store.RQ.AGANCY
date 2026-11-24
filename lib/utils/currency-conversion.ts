@@ -76,6 +76,27 @@ export function multiplyStoreAmount(
 }
 
 /**
+ * Computes ceil2(unitSellEgp * quantity) using pure BigInt math.
+ * Mirrors backend `calculateOrderTotalCeil2` identically.
+ */
+export function multiplyStoreAmountCeil2(
+  unitPriceInStoreCurrency: string | number,
+  quantity: number
+): string {
+  const safeQty =
+    Number.isInteger(quantity) && quantity >= 1 ? quantity : 1;
+  const parsedUnit = parseNonNegativeDecimalToScaled(unitPriceInStoreCurrency);
+  if (!parsedUnit || parsedUnit.scaled === ZERO) return "0.00";
+
+  const totalScaled = parsedUnit.scaled * BigInt(safeQty);
+  const divisor = INTERNAL_SCALE / BigInt(100);
+  const ceiledUnits = (totalScaled + divisor - BigInt(1)) / divisor;
+  const intPart = ceiledUnits / BigInt(100);
+  const fracPart = ceiledUnits % BigInt(100);
+  return `${intPart.toString()}.${fracPart.toString().padStart(2, "0")}`;
+}
+
+/**
  * Formats a decimal string with thousand separators for display while keeping exact decimals.
  */
 export function formatDecimalWithCommas(decimalStr: string): string {

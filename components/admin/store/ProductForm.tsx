@@ -8,21 +8,33 @@ import { FieldBuilder } from "@/components/admin/store/FieldBuilder";
 import { PricingEditor } from "@/components/admin/store/PricingEditor";
 import { PurchaseModalPreview } from "@/components/admin/store/PurchaseModalPreview";
 import { SafeImage } from "@/components/store/SafeImage";
+import { generateTempId } from "@/lib/mock/admin-store";
 import { fetchAdminCategoriesApi } from "@/lib/api/admin-categories";
 import {
   AdminProductsApiError,
   createAdminProductApi,
+  fetchAdminSectionProductsApi,
   updateAdminProductApi,
   uploadAdminStoreImageApi,
 } from "@/lib/api/admin-products";
-import { fetchAdminProvidersApi } from "@/lib/api/admin-providers";
+import {
+  fetchUsdEgpReferenceRateApi,
+  refreshUsdEgpReferenceRateApi,
+  type CbeUsdEgpReferenceResponse,
+} from "@/lib/api/admin-currencies";
+import {
+  fetchAdminProvidersApi,
+  previewProviderProductImportApi,
+} from "@/lib/api/admin-providers";
 import {
   DEFAULT_PRODUCT_ICON,
+  fetchPublicStoreCurrenciesApi,
   resolveMaterialIconName,
   resolveStoreAssetUrl,
 } from "@/lib/api/storefront";
 import type {
   ProviderExternalProduct,
+  ProviderImportPricingPreview,
   ServiceProvider,
 } from "@/lib/types/admin-provider";
 import { containsSensitiveFieldKeyword } from "@/lib/mock/admin-store";
@@ -140,12 +152,39 @@ export function ProductForm({
   const router = useRouter();
   const queryClient = useQueryClient();
   const [importedBanner, setImportedBanner] = useState<string | null>(null);
+  const [providerImportSource, setProviderImportSource] =
+    useState<ProviderExternalProduct | null>(null);
+  const [importCostRate, setImportCostRate] = useState<string>("");
+  const [importProfitMode, setImportProfitMode] = useState<
+    "MARKUP" | "MARGIN" | "FIXED_USD"
+  >("MARKUP");
+  const [importProfitPct, setImportProfitPct] = useState<string>("");
+  const [importMinProfitEgp, setImportMinProfitEgp] = useState<string>("");
+  const [importQuantity, setImportQuantity] = useState<number>(1);
+  const [importPreview, setImportPreview] =
+    useState<ProviderImportPricingPreview | null>(null);
+  const [importPreviewLoading, setImportPreviewLoading] = useState(false);
+  const [importPreviewError, setImportPreviewError] = useState<string | null>(
+    null
+  );
+  const [cbeReference, setCbeReference] =
+    useState<CbeUsdEgpReferenceResponse | null>(null);
+  const [cbeRefreshing, setCbeRefreshing] = useState(false);
+  const [showImportAdvanced, setShowImportAdvanced] = useState(false);
   const [sections, setSections] = useState<StoreSection[]>([]);
   const [providers, setProviders] = useState<ServiceProvider[]>([]);
   const [providersLoading, setProvidersLoading] = useState(true);
   const [selectedSectionId, setSelectedSectionId] = useState(
     initialProduct?.sectionId ?? defaultSectionId ?? ""
   );
+  const [sectionServerPages, setSectionServerPages] = useState<StoreProduct[]>(
+    []
+  );
+  const [attachTargetProductId, setAttachTargetProductId] =
+    useState<string>("");
+  const [attachTargetServerId, setAttachTargetServerId] =
+    useState<string>("__new__");
+  const [attachNewServerName, setAttachNewServerName] = useState<string>("");
 
   const [isDirty, setIsDirty] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -237,6 +276,182 @@ export function ProductForm({
   );
 
   useEffect(() => {
+    if (mode !== "create" || !selectedSectionId) {
+      setSectionServerPages([]);
+      return;
+    }
+    let active = true;
+    fetchAdminSectionProductsApi(selectedSectionId)
+      .then((list) => {
+        if (!active) return;
+        const serverPages = list.filter(
+          (p) => p.openingType === "server_first" && !p.isArchived
+        );
+        setSectionServerPages(serverPages);
+        setAttachTargetProductId((prev) =>
+          serverPages.some((p) => p.id === prev) ? prev : ""
+        );
+      })
+      .catch(() => {
+        if (active) setSectionServerPages([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [mode, selectedSectionId]);
+
+  useEffect(() => {
+    if (
+      mode !== "edit" ||
+      providerImportSource ||
+      executionMode !== "auto" ||
+      !selectedProviderId ||
+      !externalProviderId ||
+      pricingType !== "single"
+    ) {
+      return;
+    }
+
+    const qtyFieldMin = initialProduct?.fields?.find(
+      (f) => f.kind === "quantity"
+    )?.min;
+    const resolvedMinQty =
+      typeof qtyFieldMin === "number" && qtyFieldMin >= 1 ? qtyFieldMin : 1;
+
+    const hydratedSource: ProviderExternalProduct = {
+      providerId: selectedProviderId,
+      externalId: externalProviderId,
+      name: initialProduct?.name ?? "",
+      costPrice: singlePrice.costPrice,
+      currency: "USD",
+      minQuantity: resolvedMinQty,
+      maxQuantity: 1000000,
+    };
+    setProviderImportSource(hydratedSource);
+    if (resolvedMinQty > 1 && importQuantity === 1) {
+      setImportQuantity(resolvedMinQty);
+    }
+
+    if (
+      !importProfitPct &&
+      singlePrice.costPrice > 0 &&
+      singlePrice.sellPrice >= singlePrice.costPrice
+    ) {
+      const derivedPct = Number(
+        (
+          ((singlePrice.sellPrice - singlePrice.costPrice) /
+            singlePrice.costPrice) *
+          100
+        ).toFixed(2)
+      );
+      setImportProfitPct(String(derivedPct));
+    }
+
+    if (!cbeReference) {
+      fetchUsdEgpReferenceRateApi()
+        .then((ref) => {
+          setCbeReference(ref);
+          if (ref?.rate) {
+            setImportCostRate((prev) =>
+              prev.trim() ? prev : String(ref.rate)
+            );
+          }
+        })
+        .catch(() => {});
+    } else if (cbeReference.rate && !importCostRate.trim()) {
+      setImportCostRate(String(cbeReference.rate));
+    }
+  }, [
+    mode,
+    providerImportSource,
+    executionMode,
+    selectedProviderId,
+    externalProviderId,
+    pricingType,
+    initialProduct?.name,
+    initialProduct?.fields,
+    singlePrice.costPrice,
+    singlePrice.sellPrice,
+    importProfitPct,
+    importQuantity,
+    importCostRate,
+    cbeReference,
+  ]);
+
+  useEffect(() => {
+    if (
+      !providerImportSource?.providerId ||
+      !providerImportSource.externalId ||
+      pricingType !== "single"
+    ) {
+      return;
+    }
+
+    const trimmedProfit = importProfitPct.trim();
+    if (!trimmedProfit || !/^\d+(?:\.\d+)?$/.test(trimmedProfit)) {
+      setImportPreview(null);
+      setImportPreviewError(null);
+      setImportPreviewLoading(false);
+      return;
+    }
+
+    const profitPctNum = Number(trimmedProfit);
+    if (!Number.isFinite(profitPctNum) || profitPctNum < 0) {
+      setImportPreview(null);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      setImportPreviewLoading(true);
+      setImportPreviewError(null);
+      previewProviderProductImportApi(providerImportSource.providerId!, {
+        externalProductId: providerImportSource.externalId,
+        costRatePerUsd: importCostRate.trim() || undefined,
+        profitMode: importProfitMode,
+        profitPct: profitPctNum,
+        minProfitEgp: importMinProfitEgp.trim() || undefined,
+        quantity: importQuantity,
+      })
+        .then((res) => {
+          if (cancelled) return;
+          setImportPreview(res);
+          setSinglePrice({
+            costPrice: Number(res.unitCostEgp),
+            sellPrice: Number(res.unitSellEgp),
+          });
+          setImportedBanner(
+            `تم استيراد "${res.name}" من المزود (${res.providerName}) — تكلفة المزود: ${res.totalCostDisplay ?? `${res.totalCostOriginalRaw} ${res.providerCurrency}`} • إجمالي الجنيه: ${Number(res.totalCostEgp).toFixed(2)} ج.م → إجمالي البيع: ${res.totalSellEgp} ج.م.`
+          );
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setImportPreviewError(
+            err instanceof Error
+              ? err.message
+              : "تعذر حساب معاينة التسعير من الخادم."
+          );
+        })
+        .finally(() => {
+          if (!cancelled) setImportPreviewLoading(false);
+        });
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    providerImportSource,
+    pricingType,
+    importCostRate,
+    importProfitMode,
+    importProfitPct,
+    importMinProfitEgp,
+    importQuantity,
+  ]);
+
+  useEffect(() => {
     if (mode !== "create" || !prefillFromProvider) return;
     const raw =
       typeof window !== "undefined"
@@ -266,14 +481,6 @@ export function ProductForm({
         );
         setPricingType(hasPackages ? "packages" : "single");
 
-        const baseCost = data.costPriceEgp ?? data.costPrice ?? data.price ?? 0;
-        const suggestedSell =
-          baseCost > 0 ? Math.ceil(baseCost * 1.15 * 100) / 100 : 0;
-        setSinglePrice({
-          costPrice: baseCost,
-          sellPrice: suggestedSell,
-        });
-
         const minQty =
           typeof data.minQuantity === "number" && data.minQuantity >= 1
             ? data.minQuantity
@@ -283,27 +490,83 @@ export function ProductForm({
             ? data.maxQuantity
             : undefined;
 
+        const defaultCalcQty =
+          data.pricingType === "FIXED_PACKAGE_PRICE"
+            ? 1
+            : data.pricingType === "QUANTITY_BASED_PRICE"
+              ? (data.allowedQuantities?.[0] ?? minQty)
+              : minQty;
+
+        setProviderImportSource(data);
+        setImportQuantity(defaultCalcQty);
+
+        if (!hasPackages) {
+          fetchUsdEgpReferenceRateApi()
+            .then((ref) => {
+              setCbeReference(ref);
+              if (ref?.rate) {
+                setImportCostRate(String(ref.rate));
+                return;
+              }
+              return fetchPublicStoreCurrenciesApi().then((currRes) => {
+                if (currRes.storeCurrency?.ratePerUsd) {
+                  setImportCostRate((prev) =>
+                    prev.trim()
+                      ? prev
+                      : String(currRes.storeCurrency.ratePerUsd)
+                  );
+                }
+              });
+            })
+            .catch(() => {
+              fetchPublicStoreCurrenciesApi()
+                .then((currRes) => {
+                  if (currRes.storeCurrency?.ratePerUsd) {
+                    setImportCostRate((prev) =>
+                      prev.trim()
+                        ? prev
+                        : String(currRes.storeCurrency.ratePerUsd)
+                    );
+                  }
+                })
+                .catch(() => {});
+            });
+        }
+
         setNeedsCustomerFields(true);
-        setFields([
-          {
-            id: "fld-default-qty",
-            label: "الكمية المطلوبة",
-            kind: "quantity",
-            placeholder: `أدخل الكمية (الحد الأدنى ${minQty})`,
-            required: true,
-            min: minQty,
-            ...(maxQty !== undefined ? { max: maxQty } : {}),
-            order: 1,
-          },
-          {
-            id: "fld-default-userid",
-            label: "معرف المستخدم (User ID)",
-            kind: "user_id",
-            placeholder: "أدخل معرف الحساب أو الـ ID",
-            required: true,
-            order: 2,
-          },
-        ]);
+        setFields(
+          data.pricingType === "FIXED_PACKAGE_PRICE"
+            ? [
+                {
+                  id: "fld-default-userid",
+                  label: "معرف المستخدم (User ID)",
+                  kind: "user_id",
+                  placeholder: "أدخل معرف الحساب أو الـ ID",
+                  required: true,
+                  order: 1,
+                },
+              ]
+            : [
+                {
+                  id: "fld-default-qty",
+                  label: "الكمية المطلوبة",
+                  kind: "quantity",
+                  placeholder: `أدخل الكمية (الحد الأدنى ${minQty})`,
+                  required: true,
+                  min: minQty,
+                  ...(maxQty !== undefined ? { max: maxQty } : {}),
+                  order: 1,
+                },
+                {
+                  id: "fld-default-userid",
+                  label: "معرف المستخدم (User ID)",
+                  kind: "user_id",
+                  placeholder: "أدخل معرف الحساب أو الـ ID",
+                  required: true,
+                  order: 2,
+                },
+              ]
+        );
 
         if (data.packages && data.packages.length > 0) {
           const mappedPkgs: ProductPackage[] = data.packages.map((p, idx) => ({
@@ -311,7 +574,7 @@ export function ProductForm({
             name: p.name,
             amount: p.amount,
             costPrice: p.costPrice,
-            sellPrice: Math.ceil(p.costPrice * 1.15 * 100) / 100,
+            sellPrice: p.costPrice,
             fulfillment: "auto",
             isActive: true,
             order: idx + 1,
@@ -330,12 +593,13 @@ export function ProductForm({
           }
         }
 
-        const usdNote =
-          data.costPriceUsd !== null && data.costPriceUsd !== undefined
-            ? ` ($${data.costPriceUsd})`
-            : "";
+        const compactProviderCost =
+          data.minQuantityTotalDisplay ||
+          (data.costPriceRaw
+            ? `${data.costPriceRaw} ${data.currency ?? ""}`.trim()
+            : "");
         setImportedBanner(
-          `تم استيراد بيانات "${data.name}" من المزود (${data.providerName ?? "API"}) بتكلفة أساسية ${baseCost} ج.م${usdNote} وحد أدنى للكمية ${minQty}. عدّل سعر البيع المناسب قبل الحفظ.`
+          `تم استيراد "${data.name}" من المزود (${data.providerName ?? "API"})${compactProviderCost ? ` — تكلفة المزود: ${compactProviderCost}` : ""}. راجع تسعير المتجر أدناه قبل الحفظ.`
         );
         sessionStorage.removeItem("rokn_provider_product_prefill");
       } catch {
@@ -343,6 +607,79 @@ export function ProductForm({
       }
     });
   }, [mode, prefillFromProvider]);
+
+  useEffect(() => {
+    if (
+      !providerImportSource?.providerId ||
+      !providerImportSource.externalId ||
+      pricingType !== "single"
+    ) {
+      return;
+    }
+
+    const trimmedProfit = importProfitPct.trim();
+    if (!trimmedProfit || !/^\d+(?:\.\d+)?$/.test(trimmedProfit)) {
+      setImportPreview(null);
+      setImportPreviewError(null);
+      setImportPreviewLoading(false);
+      return;
+    }
+
+    const profitPctNum = Number(trimmedProfit);
+    if (!Number.isFinite(profitPctNum) || profitPctNum < 0) {
+      setImportPreview(null);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      setImportPreviewLoading(true);
+      setImportPreviewError(null);
+      previewProviderProductImportApi(providerImportSource.providerId!, {
+        externalProductId: providerImportSource.externalId,
+        costRatePerUsd: importCostRate.trim() || undefined,
+        profitMode: importProfitMode,
+        profitPct: profitPctNum,
+        minProfitEgp: importMinProfitEgp.trim() || undefined,
+        quantity: importQuantity,
+      })
+        .then((res) => {
+          if (cancelled) return;
+          setImportPreview(res);
+          setSinglePrice({
+            costPrice: Number(res.unitCostEgp),
+            sellPrice: Number(res.unitSellEgp),
+          });
+          setImportedBanner(
+            `تم استيراد "${res.name}" من المزود (${res.providerName}) — تكلفة المزود: ${res.totalCostDisplay ?? `${res.totalCostOriginalRaw} ${res.providerCurrency}`} • إجمالي الجنيه: ${Number(res.totalCostEgp).toFixed(2)} ج.م → إجمالي البيع: ${res.totalSellEgp} ج.م.`
+          );
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setImportPreviewError(
+            err instanceof Error
+              ? err.message
+              : "تعذر حساب معاينة التسعير من الخادم."
+          );
+        })
+        .finally(() => {
+          if (!cancelled) setImportPreviewLoading(false);
+        });
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    providerImportSource,
+    pricingType,
+    importCostRate,
+    importProfitMode,
+    importProfitPct,
+    importMinProfitEgp,
+    importQuantity,
+  ]);
 
   useEffect(() => {
     let active = true;
@@ -365,6 +702,98 @@ export function ProductForm({
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (
+      !providerImportSource?.providerId ||
+      !providerImportSource.externalId ||
+      pricingType !== "single"
+    ) {
+      return;
+    }
+
+    const trimmedProfit = importProfitPct.trim();
+    if (!trimmedProfit || !/^\d+(?:\.\d+)?$/.test(trimmedProfit)) {
+      setImportPreview(null);
+      setImportPreviewError(null);
+      setImportPreviewLoading(false);
+      return;
+    }
+
+    const profitPctNum = Number(trimmedProfit);
+    if (!Number.isFinite(profitPctNum) || profitPctNum < 0) {
+      setImportPreview(null);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      setImportPreviewLoading(true);
+      setImportPreviewError(null);
+      previewProviderProductImportApi(providerImportSource.providerId!, {
+        externalProductId: providerImportSource.externalId,
+        costRatePerUsd: importCostRate.trim() || undefined,
+        profitMode: importProfitMode,
+        profitPct: profitPctNum,
+        minProfitEgp: importMinProfitEgp.trim() || undefined,
+        quantity: importQuantity,
+      })
+        .then((res) => {
+          if (cancelled) return;
+          setImportPreview(res);
+          setSinglePrice({
+            costPrice: Number(res.unitCostEgp),
+            sellPrice: Number(res.unitSellEgp),
+          });
+          setImportedBanner(
+            `تم استيراد "${res.name}" من المزود (${res.providerName}) — تكلفة المزود: ${res.totalCostDisplay ?? `${res.totalCostOriginalRaw} ${res.providerCurrency}`} • إجمالي الجنيه: ${Number(res.totalCostEgp).toFixed(2)} ج.م → إجمالي البيع: ${res.totalSellEgp} ج.م.`
+          );
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setImportPreviewError(
+            err instanceof Error
+              ? err.message
+              : "تعذر حساب معاينة التسعير من الخادم."
+          );
+        })
+        .finally(() => {
+          if (!cancelled) setImportPreviewLoading(false);
+        });
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    providerImportSource,
+    pricingType,
+    importCostRate,
+    importProfitMode,
+    importProfitPct,
+    importMinProfitEgp,
+    importQuantity,
+  ]);
+
+  useEffect(() => {
+    if (!providerImportSource || pricingType !== "single") return;
+    let active = true;
+    const pollCbe = () => {
+      fetchUsdEgpReferenceRateApi()
+        .then((ref) => {
+          if (active) setCbeReference(ref);
+        })
+        .catch(() => {
+          // Display-only CBE reference; never break the form
+        });
+    };
+    const intervalId = setInterval(pollCbe, 5 * 60 * 1000);
+    return () => {
+      active = false;
+      clearInterval(intervalId);
+    };
+  }, [providerImportSource, pricingType]);
 
   useEffect(() => {
     const handler = (e: BeforeUnloadEvent) => {
@@ -445,7 +874,12 @@ export function ProductForm({
   const validateForm = (): string | null => {
     if (!name.trim()) return "يرجى إدخال اسم المنتج بالعربية.";
     if (!selectedSectionId) return "يرجى تحديد القسم الذي ينتمي إليه المنتج.";
-    if (executionMode === "auto" && !selectedProvider.trim()) {
+    if (
+      openingType !== "server_first" &&
+      pricingType === "single" &&
+      executionMode === "auto" &&
+      !selectedProvider.trim()
+    ) {
       return "يرجى اختيار مزود الخدمة المتاح أو التحويل إلى التنفيذ اليدوي.";
     }
 
@@ -468,6 +902,12 @@ export function ProductForm({
           return `سعر الباقة "${pkg.name}" يجب أن يكون أكبر من صفر.`;
         }
       }
+    } else if (
+      providerImportSource &&
+      pricingType === "single" &&
+      (!importProfitPct.trim() || !importPreview)
+    ) {
+      return "حدد نوع وقيمة الربح لحساب سعر البيع قبل الحفظ.";
     } else if (singlePrice.sellPrice <= 0) {
       return "يرجى إدخال السعر الأساسي للمنتج.";
     }
@@ -496,6 +936,26 @@ export function ProductForm({
 
     setSaving(true);
     try {
+      const firstServerWithProvider = servers.find(
+        (s) => s.providerId || s.packages?.some((p) => p.providerId)
+      );
+      const firstPkgWithProvider = firstServerWithProvider?.packages?.find(
+        (p) => p.providerId
+      );
+      const effectiveProviderId =
+        selectedProviderId ||
+        firstPkgWithProvider?.providerId ||
+        firstServerWithProvider?.providerId;
+      const effectiveExternalId =
+        externalProviderId.trim() ||
+        firstPkgWithProvider?.externalProductId ||
+        firstServerWithProvider?.externalProductId;
+      const effectiveProviderLabel =
+        selectedProvider ||
+        firstPkgWithProvider?.providerName ||
+        providers.find((p) => p.id === effectiveProviderId)?.name ||
+        "تنفيذ يدوي عبر المشرف";
+
       const payload = {
         name: name.trim(),
         nameEn: nameEn.trim() || undefined,
@@ -510,16 +970,18 @@ export function ProductForm({
         pricingType: (openingType === "server_first"
           ? "packages"
           : pricingType) as ProductPricingType,
-        fulfillment: executionMode,
+        fulfillment: effectiveProviderId ? ("auto" as const) : executionMode,
         providerId:
-          executionMode === "auto"
-            ? selectedProviderId || undefined
+          effectiveProviderId && (executionMode === "auto" || openingType === "server_first")
+            ? effectiveProviderId
             : undefined,
         providerLabel:
-          executionMode === "auto" ? selectedProvider : "تنفيذ يدوي عبر المشرف",
+          effectiveProviderId || executionMode === "auto"
+            ? effectiveProviderLabel
+            : "تنفيذ يدوي عبر المشرف",
         externalProviderId:
-          executionMode === "auto"
-            ? externalProviderId.trim() || undefined
+          effectiveExternalId && (executionMode === "auto" || openingType === "server_first")
+            ? effectiveExternalId
             : undefined,
         fields: needsCustomerFields ? fields : [],
         singlePrice:
@@ -533,7 +995,98 @@ export function ProductForm({
         servers: openingType === "server_first" ? servers : undefined,
       };
 
-      if (mode === "create") {
+      if (mode === "create" && attachTargetProductId) {
+        const targetProduct = sectionServerPages.find(
+          (p) => p.id === attachTargetProductId
+        );
+        if (!targetProduct) {
+          setFormError("تعذر العثور على صفحة السيرفرات المحددة.");
+          return;
+        }
+
+        const existingServers = Array.isArray(targetProduct.servers)
+          ? [...targetProduct.servers]
+          : [];
+
+        const newPkgCostUsd = importPreview
+          ? Number(importPreview.totalCostOriginalRaw || 0)
+          : singlePrice.costPrice;
+        const newPkgProfitPct = importProfitPct.trim()
+          ? Number(importProfitPct)
+          : 0;
+        const newPkgTotalUsd = importPreview
+          ? Number(importPreview.totalSellOriginalRaw || 0)
+          : singlePrice.sellPrice;
+        const newPkgSellEgp = importPreview
+          ? Number(importPreview.totalSellEgp || singlePrice.sellPrice)
+          : singlePrice.sellPrice;
+        const newPkgCostEgp = importPreview
+          ? Number(importPreview.totalCostEgp || singlePrice.costPrice)
+          : singlePrice.costPrice;
+
+        const newPkg: ProductPackage = {
+          id: generateTempId("pkg"),
+          name: name.trim(),
+          amount:
+            importQuantity > 1
+              ? `${importQuantity.toLocaleString("en-US")} وحدة`
+              : "1 وحدة",
+          providerCostUsd: newPkgCostUsd,
+          profitPct: newPkgProfitPct,
+          totalUsd: newPkgTotalUsd,
+          sellPrice: newPkgSellEgp,
+          costPrice: newPkgCostEgp,
+          fulfillment: executionMode,
+          providerId:
+            executionMode === "auto"
+              ? selectedProviderId || undefined
+              : undefined,
+          externalProductId:
+            executionMode === "auto"
+              ? externalProviderId.trim() || undefined
+              : undefined,
+          providerName:
+            executionMode === "auto" ? selectedProvider : undefined,
+          isActive: publishActive,
+          order: 1,
+        };
+
+        let nextServers: ProductServer[];
+        if (attachTargetServerId === "__new__") {
+          const srvName =
+            attachNewServerName.trim() ||
+            name.trim() ||
+            `P${existingServers.length + 1}-${executionMode === "auto" ? "Auto" : "Manual"}`;
+          const newServer: ProductServer = {
+            id: generateTempId("srv"),
+            name: srvName,
+            deliveryType: executionMode,
+            providerId:
+              executionMode === "auto"
+                ? selectedProviderId || undefined
+                : undefined,
+            externalProductId:
+              executionMode === "auto"
+                ? externalProviderId.trim() || undefined
+                : undefined,
+            packages: [newPkg],
+          };
+          nextServers = [...existingServers, newServer];
+        } else {
+          nextServers = existingServers.map((srv) => {
+            if (srv.id !== attachTargetServerId) return srv;
+            const nextPkgs = [
+              ...(srv.packages || []),
+              { ...newPkg, order: (srv.packages?.length ?? 0) + 1 },
+            ];
+            return { ...srv, packages: nextPkgs };
+          });
+        }
+
+        await updateAdminProductApi(targetProduct.id, {
+          servers: nextServers,
+        });
+      } else if (mode === "create") {
         await createAdminProductApi(selectedSectionId, payload);
       } else if (initialProduct) {
         await updateAdminProductApi(initialProduct.id, {
@@ -749,6 +1302,90 @@ export function ProductForm({
             </div>
 
             {/* Pricing System Switch */}
+            {mode === "create" && sectionServerPages.length > 0 && (
+              <div className="p-4 rounded-xl bg-surface-container border border-primary-container/30 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-label-md font-bold text-on-surface flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[18px] text-primary-container">
+                      dns
+                    </span>
+                    ربط بصفحة سيرفرات متعددة موجودة في هذا القسم (اختياري)
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-secondary mb-1">
+                      الوجهة
+                    </label>
+                    <select
+                      value={attachTargetProductId}
+                      onChange={(e) => {
+                        setAttachTargetProductId(e.target.value);
+                        setAttachTargetServerId("__new__");
+                        markDirty();
+                      }}
+                      className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-on-surface border border-surface-container-highest text-body-sm"
+                    >
+                      <option value="">إنشاء صفحة منتج مستقلة</option>
+                      {sectionServerPages.map((sp) => (
+                        <option key={sp.id} value={sp.id}>
+                          إضافة إلى صفحة: {sp.name} ({sp.servers?.length ?? 0}{" "}
+                          سيرفرات)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {attachTargetProductId && (
+                    <>
+                      <div>
+                        <label className="block text-[11px] font-bold text-secondary mb-1">
+                          السيرفر المستهدف
+                        </label>
+                        <select
+                          value={attachTargetServerId}
+                          onChange={(e) => {
+                            setAttachTargetServerId(e.target.value);
+                            markDirty();
+                          }}
+                          className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-on-surface border border-surface-container-highest text-body-sm"
+                        >
+                          <option value="__new__">+ إضافة سيرفر جديد</option>
+                          {(
+                            sectionServerPages.find(
+                              (p) => p.id === attachTargetProductId
+                            )?.servers ?? []
+                          ).map((srv) => (
+                            <option key={srv.id} value={srv.id}>
+                              إضافة باقة إلى السيرفر: {srv.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {attachTargetServerId === "__new__" && (
+                        <div>
+                          <label className="block text-[11px] font-bold text-secondary mb-1">
+                            اسم السيرفر الجديد (اختياري)
+                          </label>
+                          <input
+                            type="text"
+                            value={attachNewServerName}
+                            onChange={(e) => {
+                              setAttachNewServerName(e.target.value);
+                              markDirty();
+                            }}
+                            placeholder={name.trim() || "مثال: P2-Auto"}
+                            className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-on-surface border border-surface-container-highest text-body-sm"
+                          />
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
             {openingType !== "server_first" && (
               <div>
                 <label className="block text-label-md font-bold text-on-surface mb-1.5">
@@ -771,8 +1408,9 @@ export function ProductForm({
             )}
           </section>
 
-          {/* 2. Execution & Service Provider (Manual vs Auto) */}
-          <section className="p-5 rounded-2xl bg-surface-container-low border border-surface-container-highest/60 space-y-4">
+          {/* 2. Execution & Service Provider (Single-price products only; packages/servers configure per-item) */}
+          {openingType !== "server_first" && pricingType !== "packages" && (
+            <section className="p-5 rounded-2xl bg-surface-container-low border border-surface-container-highest/60 space-y-4">
             <div className="flex items-center gap-2 border-b border-surface-container-highest/40 pb-3">
               <span className="material-symbols-outlined text-tertiary">
                 bolt
@@ -899,6 +1537,7 @@ export function ProductForm({
               )}
             </div>
           </section>
+          )}
 
           {/* 3. Packages OR Single Price */}
           <section className="p-5 rounded-2xl bg-surface-container-low border border-primary-container/30 space-y-4">
@@ -924,31 +1563,341 @@ export function ProductForm({
               </div>
             </div>
 
-            <PricingEditor
-              openingType={openingType}
-              pricingType={pricingType}
-              singlePrice={singlePrice}
-              packages={packages}
-              servers={servers}
-              activeServerId={activeServerId}
-              onActiveServerChange={setActiveServerId}
-              onPricingTypeChange={(nextType) => {
-                setPricingType(nextType);
-                markDirty();
-              }}
-              onSinglePriceChange={(next) => {
-                setSinglePrice(next);
-                markDirty();
-              }}
-              onPackagesChange={(next) => {
-                setPackages(next);
-                markDirty();
-              }}
-              onServersChange={(next) => {
-                setServers(next);
-                markDirty();
-              }}
-            />
+            {providerImportSource && pricingType === "single" ? (
+              <div className="space-y-3">
+                {/* 4-Column Simplified Grid */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {/* 1. Provider Price (for N units) */}
+                  <div className="p-3.5 rounded-xl bg-surface-container border border-surface-container-highest/70 space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[11px] font-bold text-secondary">
+                        سعر المزود (لـ {importQuantity.toLocaleString("en-US")} وحدة)
+                      </span>
+                    </div>
+                    <p
+                      title={
+                        importPreview?.totalCostOriginalRaw ??
+                        providerImportSource.minQuantityTotalRaw ??
+                        providerImportSource.costPriceRaw ??
+                        ""
+                      }
+                      className="font-bold text-title-sm text-on-surface font-mono"
+                    >
+                      <bdi dir="ltr">
+                        {importPreview?.totalCostDisplay ??
+                          providerImportSource.minQuantityTotalDisplay ??
+                          `${providerImportSource.costPriceRaw ?? providerImportSource.costPrice ?? "—"} ${providerImportSource.currency ?? ""}`}
+                      </bdi>
+                    </p>
+                    <p className="text-[10px] text-on-surface-variant">
+                      محسوب لكمية: {importQuantity.toLocaleString("en-US")}
+                    </p>
+                  </div>
+
+                  {/* 2. Profit Input (required, empty by default) */}
+                  <div className="p-3.5 rounded-xl bg-surface-container border border-primary-container/40 space-y-1">
+                    <label className="block text-[11px] font-bold text-on-surface">
+                      {importProfitMode === "FIXED_USD"
+                        ? "الربح الثابت ($)"
+                        : importProfitMode === "MARGIN"
+                          ? "هامش الربح % (من البيع)"
+                          : "نسبة الربح % (على التكلفة)"}{" "}
+                      <span className="text-error">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      dir="ltr"
+                      value={importProfitPct}
+                      placeholder={
+                        importProfitMode === "FIXED_USD"
+                          ? "أدخل قيمة الربح"
+                          : "أدخل نسبة الربح"
+                      }
+                      onChange={(e) => setImportProfitPct(e.target.value)}
+                      className="w-full h-9 px-3 rounded-lg bg-surface-container-low text-on-surface border border-surface-container-highest font-mono text-body-sm focus:outline-none focus:border-primary-container"
+                    />
+                  </div>
+
+                  {/* 3. Total After Profit (Original Currency) */}
+                  <div className="p-3.5 rounded-xl bg-surface-container border border-surface-container-highest/70 space-y-1">
+                    <span className="block text-[11px] font-bold text-secondary">
+                      الإجمالي بعد الربح
+                    </span>
+                    <p
+                      title={importPreview?.totalSellOriginalRaw ?? ""}
+                      className="font-bold text-title-sm text-primary-container font-mono"
+                    >
+                      {importPreviewLoading ? (
+                        <span className="text-xs text-secondary">...</span>
+                      ) : importPreview?.totalSellOriginalDisplay ? (
+                        <bdi dir="ltr">
+                          {importPreview.totalSellOriginalDisplay}
+                        </bdi>
+                      ) : (
+                        "—"
+                      )}
+                    </p>
+                  </div>
+
+                  {/* 4. EGP Equivalent (CBE Reference Rate - Display Only) */}
+                  <div className="p-3.5 rounded-xl bg-surface-container border border-surface-container-highest/70 space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[11px] font-bold text-secondary">
+                        بالجنيه (سعر البنك المركزي)
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {cbeReference?.rate && cbeReference.stale && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                            قديم
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          disabled={cbeRefreshing}
+                          onClick={() => {
+                            setCbeRefreshing(true);
+                            refreshUsdEgpReferenceRateApi()
+                              .then((ref) => {
+                                setCbeReference(ref);
+                                if (ref?.rate) {
+                                  setImportCostRate(String(ref.rate));
+                                }
+                              })
+                              .catch(() => {})
+                              .finally(() => setCbeRefreshing(false));
+                          }}
+                          title="تحديث سعر البنك المركزي الآن"
+                          className="text-[10px] font-bold text-primary-container hover:underline cursor-pointer disabled:opacity-50"
+                        >
+                          {cbeRefreshing ? "..." : "تحديث"}
+                        </button>
+                      </div>
+                    </div>
+                    <p className="font-bold text-title-sm text-tertiary font-mono">
+                      {cbeReference?.rate && importPreview?.cbeSellEgp
+                        ? `${importPreview.cbeSellEgp} ج.م`
+                        : "—"}
+                    </p>
+                    <p className="text-[10px] text-on-surface-variant">
+                      {cbeReference?.rate
+                        ? `${cbeReference.rateType} • ${cbeReference.rateDate ?? ""}`
+                        : cbeReference?.reason || "سعر البنك المركزي غير متاح"}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Empty / Error / Summary Lines */}
+                {importPreviewError && (
+                  <div className="p-2.5 rounded-xl bg-error/15 border border-error/30 text-error text-xs font-bold">
+                    {importPreviewError}
+                  </div>
+                )}
+
+                {!importPreview && !importPreviewError && !importPreviewLoading && (
+                  <div className="p-2.5 rounded-xl bg-surface-container border border-dashed border-primary-container/40 text-primary-container text-xs font-bold text-center">
+                    أدخل نسبة الربح
+                  </div>
+                )}
+
+                {importPreview && !importPreviewError && (
+                  <div className="space-y-1 text-xs">
+                    <p className="text-on-surface font-bold">
+                      الربح:{" "}
+                      <bdi dir="ltr" className="font-mono text-tertiary">
+                        {importPreview.profitOriginalDisplay ??
+                          `${importPreview.profitOriginalRaw} ${importPreview.providerCurrency}`}
+                      </bdi>{" "}
+                      • الهامش الفعلي:{" "}
+                      <span className="font-mono text-primary-container">
+                        {importPreview.effectiveMarginPct}%
+                      </span>
+                    </p>
+                    {importPreview.differsFromCbeOverHalfPct && (
+                      <p className="text-[11px] text-secondary">
+                        سيُحفظ في المتجر:{" "}
+                        <strong className="text-on-surface font-mono">
+                          {importPreview.totalSellEgp} ج.م
+                        </strong>{" "}
+                        (سعر التسعير{" "}
+                        <span className="font-mono">
+                          {importPreview.costRatePerUsd}
+                        </span>
+                        )
+                      </p>
+                    )}
+                    {importPreview.warnings.length > 0 && (
+                      <div className="p-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-bold space-y-0.5">
+                        {importPreview.warnings.map((w, i) => (
+                          <p key={i}>⚠ {w}</p>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Collapsible Advanced Options */}
+                <div className="rounded-xl border border-surface-container-highest/60 bg-surface-container/60 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowImportAdvanced((prev) => !prev)}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-bold text-secondary hover:text-on-surface cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <span className="material-symbols-outlined text-[16px]">
+                        tune
+                      </span>
+                      خيارات متقدمة (الكمية، سعر الصرف، نوع الربح، التفاصيل التقنية)
+                    </span>
+                    <span className="material-symbols-outlined text-[18px]">
+                      {showImportAdvanced ? "expand_less" : "expand_more"}
+                    </span>
+                  </button>
+
+                  {showImportAdvanced && (
+                    <div className="p-3.5 border-t border-surface-container-highest/50 space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-bold text-on-surface mb-1">
+                            الكمية المستخدمة في الحساب
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            dir="ltr"
+                            disabled={
+                              providerImportSource.pricingType ===
+                              "FIXED_PACKAGE_PRICE"
+                            }
+                            value={importQuantity}
+                            onChange={(e) => {
+                              const val = parseInt(e.target.value, 10);
+                              setImportQuantity(
+                                Number.isInteger(val) && val >= 1 ? val : 1
+                              );
+                            }}
+                            className="w-full h-9 px-3 rounded-lg bg-surface-container-low text-on-surface border border-surface-container-highest font-mono text-xs disabled:opacity-60"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold text-on-surface mb-1">
+                            سعر الصرف المستخدم (ج.م / 1 USD)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            dir="ltr"
+                            value={importCostRate}
+                            onChange={(e) => setImportCostRate(e.target.value)}
+                            placeholder="50"
+                            className="w-full h-9 px-3 rounded-lg bg-surface-container-low text-on-surface border border-surface-container-highest font-mono text-xs"
+                          />
+                          {cbeReference?.rate &&
+                            importCostRate.trim() &&
+                            Number(importCostRate) <
+                              Number(cbeReference.rate) && (
+                              <p className="text-[10px] text-amber-300 mt-0.5 font-bold">
+                                أقل من سعر البنك المركزي ({cbeReference.rate})
+                              </p>
+                            )}
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold text-on-surface mb-1">
+                            نوع حساب الربح
+                          </label>
+                          <select
+                            value={importProfitMode}
+                            onChange={(e) =>
+                              setImportProfitMode(
+                                e.target.value as
+                                  | "MARKUP"
+                                  | "MARGIN"
+                                  | "FIXED_USD"
+                              )
+                            }
+                            className="w-full h-9 px-3 rounded-lg bg-surface-container-low text-on-surface border border-surface-container-highest text-xs"
+                          >
+                            <option value="MARKUP">
+                              علاوة على التكلفة (MARKUP %)
+                            </option>
+                            <option value="MARGIN">
+                              هامش من سعر البيع (MARGIN %)
+                            </option>
+                            <option value="FIXED_USD">
+                              ربح ثابت بالدولار (FIXED_USD $)
+                            </option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold text-on-surface mb-1">
+                            حد أدنى للربح بالجنيه (اختياري)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            dir="ltr"
+                            value={importMinProfitEgp}
+                            onChange={(e) =>
+                              setImportMinProfitEgp(e.target.value)
+                            }
+                            placeholder="اختياري"
+                            className="w-full h-9 px-3 rounded-lg bg-surface-container-low text-on-surface border border-surface-container-highest font-mono text-xs"
+                          />
+                        </div>
+                      </div>
+
+                      {importPreview && (
+                        <div className="pt-2 border-t border-surface-container-highest/40 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-secondary font-mono">
+                          <span>
+                            سعر الوحدة (تكلفة): {importPreview.unitCostEgp} ج.م
+                          </span>
+                          <span>
+                            سعر الوحدة (بيع 8 خانات):{" "}
+                            {importPreview.unitSellEgp} ج.م
+                          </span>
+                          <span>
+                            rateSnapshot: {importPreview.costRatePerUsd} ج.م
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <PricingEditor
+                openingType={openingType}
+                pricingType={pricingType}
+                singlePrice={singlePrice}
+                packages={packages}
+                servers={servers}
+                activeServerId={activeServerId}
+                usdToEgpRate={
+                  cbeReference?.rate ? Number(cbeReference.rate) : null
+                }
+                providers={providers}
+                onActiveServerChange={setActiveServerId}
+                onPricingTypeChange={(nextType) => {
+                  setPricingType(nextType);
+                  markDirty();
+                }}
+                onSinglePriceChange={(next) => {
+                  setSinglePrice(next);
+                  markDirty();
+                }}
+                onPackagesChange={(next) => {
+                  setPackages(next);
+                  markDirty();
+                }}
+                onServersChange={(next) => {
+                  setServers(next);
+                  markDirty();
+                }}
+              />
+            )}
           </section>
 
           {/* 4. Customer Input Fields Toggle */}

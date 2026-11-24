@@ -155,18 +155,52 @@ export interface ProviderExternalProduct {
   categoryId?: string;
   suggestedSectionId?: string;
   costPrice?: number;
+  costPriceRaw?: string | null;
   costPriceEgp?: number | null;
   costPriceUsd?: number | null;
   minQuantityForCalc?: number | null;
   minQuantityTotalRaw?: string | null;
+  minQuantityTotalDisplay?: string | null;
   minQuantityTotalEgp?: string | null;
   price?: number;
-  currency?: string;
+  currency?: string | null;
+  pricingType?: ProviderPricingType;
+  allowedQuantities?: number[];
   minQuantity?: number | null;
   maxQuantity?: number | null;
   available?: boolean;
   isMultiServer?: boolean;
   packages?: ProviderExternalPackage[];
+}
+
+export interface ProviderImportPricingPreview {
+  externalProductId: string;
+  name: string;
+  providerName: string;
+  storeRatePerUsd: string | null;
+  pricingType: ProviderPricingType;
+  providerCurrency: string;
+  unitCostOriginalRaw: string;
+  quantityUsed: number;
+  totalCostOriginalRaw: string;
+  totalCostDisplay: string | null;
+  costRatePerUsd: string;
+  unitCostEgp: string;
+  totalCostEgp: string;
+  profitMode: "MARKUP" | "MARGIN" | "FIXED_USD";
+  profitPct: string;
+  totalSellEgp: string;
+  unitSellEgp: string;
+  totalSellOriginalRaw: string;
+  totalSellOriginalDisplay: string | null;
+  profitOriginalRaw: string;
+  profitOriginalDisplay: string | null;
+  cbeSellEgp: string | null;
+  differsFromCbeOverHalfPct: boolean;
+  profitEgp: string;
+  effectiveMarginPct: string;
+  effectiveMarkupPct: string;
+  warnings: string[];
 }
 
 export type ProviderProductAvailability = "available" | "unavailable" | "unknown";
@@ -199,6 +233,7 @@ export interface CachedProviderProduct {
   costPriceUsd?: number | null;
   minQuantityForCalc?: number | null;
   minQuantityTotalRaw?: string | null;
+  minQuantityTotalDisplay?: string | null;
   minQuantityTotalEgp?: string | null;
   secondaryPrices?: Record<string, number> | null;
   minQuantity?: number | null;

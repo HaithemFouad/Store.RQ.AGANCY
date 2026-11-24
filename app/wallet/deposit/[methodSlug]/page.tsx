@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { UserPageLayout } from "@/components/layout/UserPageLayout";
+import { ActiveDepositGuard } from "@/components/wallet/ActiveDepositBlocker";
 import { DynamicDepositForm } from "@/components/wallet/DynamicDepositForm";
 import { PaymentInstructions } from "@/components/wallet/PaymentInstructions";
 import { PaymentMethodHeader } from "@/components/wallet/PaymentMethodHeader";
@@ -132,31 +133,33 @@ export default function DynamicPaymentMethodDepositPage() {
 
   return (
     <UserPageLayout maxWidthClass="max-w-[960px]" user={sidebarUser}>
-      <div className="space-y-5">
-        {/* A. Page Header with Back Navigation */}
-        <PaymentMethodHeader method={method} />
+      <ActiveDepositGuard>
+        <div className="space-y-5">
+          {/* A. Page Header with Back Navigation */}
+          <PaymentMethodHeader method={method} />
 
-        {/* C1. Top-positioned Administrator Notes */}
-        <PaymentInstructions notes={method.instructions} position="top" />
+          {/* C1. Top-positioned Administrator Notes */}
+          <PaymentInstructions notes={method.instructions} position="top" />
 
-        {/* C2. Before-Transfer Administrator Notes */}
-        <PaymentInstructions
-          notes={method.instructions}
-          position="before_transfer"
-        />
+          {/* C2. Before-Transfer Administrator Notes */}
+          <PaymentInstructions
+            notes={method.instructions}
+            position="before_transfer"
+          />
 
-        {/* B. Administrator Configured Transfer Destination Details */}
-        <TransferDetails
-          items={method.transferDetails}
-          methodName={method.name}
-        />
+          {/* B. Administrator Configured Transfer Destination Details */}
+          <TransferDetails
+            items={method.transferDetails}
+            methodName={method.name}
+          />
 
-        {/* D, E, F, G. Dynamic Deposit Form configured by Admin */}
-        <DynamicDepositForm method={method} />
+          {/* D, E, F, G. Dynamic Deposit Form configured by Admin */}
+          <DynamicDepositForm method={method} />
 
-        {/* C4. Bottom-positioned Administrator Notes */}
-        <PaymentInstructions notes={method.instructions} position="bottom" />
-      </div>
+          {/* C4. Bottom-positioned Administrator Notes */}
+          <PaymentInstructions notes={method.instructions} position="bottom" />
+        </div>
+      </ActiveDepositGuard>
     </UserPageLayout>
   );
 }

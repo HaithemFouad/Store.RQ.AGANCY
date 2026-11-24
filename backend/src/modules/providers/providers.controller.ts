@@ -12,6 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
 import {
   type AuthenticatedAdminContext,
@@ -25,12 +26,14 @@ import { extractRequestMeta } from '../../common/utils/request-meta.util';
 import {
   AddProviderProductToStoreDto,
   CreateProviderDto,
+  PreviewProviderProductImportDto,
   UpdateProfitMarginDto,
   UpdateProviderCredentialsDto,
   UpdateProviderDto,
   UpdateProviderSyncSettingsDto,
   UpsertProviderMappingDto,
 } from './dto/provider.dto';
+import { ProviderAdminOpsService } from './provider-admin-ops.service';
 import { ProviderCatalogSyncService } from './provider-catalog-sync.service';
 import { ProvidersService } from './providers.service';
 
@@ -42,6 +45,7 @@ export class ProvidersController {
   constructor(
     private readonly providersService: ProvidersService,
     private readonly catalogSyncService: ProviderCatalogSyncService,
+    private readonly adminOpsService: ProviderAdminOpsService,
   ) {}
 
   @Get()
@@ -264,6 +268,16 @@ export class ProvidersController {
     return { products };
   }
 
+  @Post(':id/preview-import')
+  @RequirePermissions('sub:providers:list', 'content:providers:view')
+  @ApiOperation({ summary: 'Preview provider product import pricing without saving' })
+  async previewImport(
+    @Param('id') id: string,
+    @Body() dto: PreviewProviderProductImportDto,
+  ) {
+    return this.catalogSyncService.previewProviderProductImport(id, dto);
+  }
+
   @Post(':id/catalog/add-to-store')
   @RequirePermissions('sub:providers:list', 'content:providers:view')
   @ApiOperation({ summary: 'Add cached provider product to store with independent profit margin %' })
@@ -326,6 +340,71 @@ export class ProvidersController {
       changeType,
     });
     return { history };
+  }
+
+  @Get(':id/webhook-config')
+  @RequirePermissions('content:providers:view')
+  @ApiOperation({ summary: 'Get provider webhook URL & masked secret' })
+  async getWebhookConfig(
+    @Param('id') id: string,
+    @Query('reveal') reveal?: string,
+    @Req() req?: Request,
+  ) {
+    const proto =
+      (req?.headers['x-forwarded-proto'] as string) || req?.protocol || 'http';
+    const host =
+      (req?.headers['x-forwarded-host'] as string) ||
+      req?.get('host') ||
+      'localhost:4000';
+    return this.adminOpsService.getWebhookConfig(
+      id,
+      reveal === '1' || reveal === 'true',
+      `${proto}://${host}`,
+    );
+  }
+
+  @Post(':id/webhook/regenerate-secret')
+  @RequirePermissions('content:providers:keys')
+  @ApiOperation({ summary: 'Regenerate provider webhook secret' })
+  async regenerateWebhookSecret(
+    @Param('id') id: string,
+    @CurrentAdmin() admin: AuthenticatedAdminContext,
+    @Req() req: Request,
+  ) {
+    return this.adminOpsService.regenerateWebhookSecret(
+      id,
+      admin,
+      extractRequestMeta(req),
+    );
+  }
+
+  @Post(':id/webhook/test')
+  @Throttle({ default: { limit: 15, ttl: 60_000 } })
+  @RequirePermissions('content:providers:edit')
+  @ApiOperation({ summary: 'Send a self-test webhook to the provider endpoint' })
+  async sendTestWebhook(@Param('id') id: string, @Req() req: Request) {
+    const proto =
+      (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
+    const host =
+      (req.headers['x-forwarded-host'] as string) ||
+      req.get('host') ||
+      'localhost:4000';
+    return this.adminOpsService.sendTestWebhook(id, `${proto}://${host}`);
+  }
+
+  @Get(':id/webhook-events')
+  @RequirePermissions('content:providers:view')
+  @ApiOperation({ summary: 'List latest received webhook events for a provider' })
+  async listWebhookEvents(@Param('id') id: string) {
+    return this.adminOpsService.listWebhookEvents(id);
+  }
+
+  @Post(':id/compatibility-test')
+  @Throttle({ default: { limit: 15, ttl: 60_000 } })
+  @RequirePermissions('content:providers:view')
+  @ApiOperation({ summary: 'Run profile, products, and check compatibility tests' })
+  async runCompatibilityTest(@Param('id') id: string) {
+    return this.adminOpsService.runCompatibilityTest(id);
   }
 
   @Delete(':id')

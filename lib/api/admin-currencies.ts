@@ -85,6 +85,46 @@ async function adminCurrenciesRequest<T>(
   return (await response.json()) as T;
 }
 
+export interface CbeUsdEgpReferenceResponse {
+  rate: string | null;
+  rateType: string;
+  rateDate: string | null;
+  source: string;
+  fetchedAt: string | null;
+  stale: boolean;
+  previousRate: string | null;
+  status: "ok" | "stale" | "failed" | "not_configured";
+  reason: string | null;
+}
+
+export async function fetchUsdEgpReferenceRateApi(): Promise<CbeUsdEgpReferenceResponse> {
+  return adminCurrenciesRequest<CbeUsdEgpReferenceResponse>(
+    "/admin/currencies/usd-egp-reference",
+    { method: "GET" }
+  );
+}
+
+export async function refreshUsdEgpReferenceRateApi(): Promise<CbeUsdEgpReferenceResponse> {
+  return adminCurrenciesRequest<CbeUsdEgpReferenceResponse>(
+    "/admin/currencies/usd-egp-reference/refresh",
+    { method: "POST" }
+  );
+}
+
+export async function setManualUsdEgpReferenceRateApi(input: {
+  rate: string;
+  rateDate: string;
+  rateType?: string;
+}): Promise<CbeUsdEgpReferenceResponse> {
+  return adminCurrenciesRequest<CbeUsdEgpReferenceResponse>(
+    "/admin/currencies/usd-egp-reference/manual",
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    }
+  );
+}
+
 export async function fetchAdminCurrenciesApi(): Promise<AdminCurrenciesListResponse> {
   return adminCurrenciesRequest<AdminCurrenciesListResponse>(
     "/admin/currencies",

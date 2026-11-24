@@ -2,20 +2,31 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
+  forwardRef,
 } from '@nestjs/common';
+import { SecurityBanService } from '../../common/security/security-ban.service';
+import { SecurityEventsService } from '../../common/security/security-events.service';
+import {
+  CustomerRefreshToken,
+  type CustomerRefreshTokenDocument,
+} from '../../common/security/schemas/customer-refresh-token.schema';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { InjectModel } from '@nestjs/mongoose';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import * as argon2 from 'argon2';
-import { createHash, randomInt } from 'crypto';
+import { createHash, randomBytes, randomInt } from 'crypto';
 import type { CookieOptions, Response } from 'express';
+import { OAuth2Client } from 'google-auth-library';
 import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { Model } from 'mongoose';
+import { type ClientSession, Connection, Model } from 'mongoose';
 import sharp from 'sharp';
+import { CustomersFinanceService } from '../customers/customers-finance.service';
 import {
   CustomerWallet,
   type CustomerWalletDocument,
@@ -25,7 +36,9 @@ import {
   type CustomerDocument,
 } from '../customers/schemas/customer.schema';
 import type {
+  CompleteCustomerProfileDto,
   CustomerLoginDto,
+  GoogleCustomerLoginDto,
   ResendRegistrationOtpDto,
   StartCustomerRegistrationDto,
   UpdateCustomerProfileDto,
@@ -38,6 +51,7 @@ import {
 } from './schemas/pending-registration.schema';
 
 export const CUSTOMER_ACCESS_COOKIE = 'rq_customer_access';
+export const CUSTOMER_REFRESH_COOKIE = 'rq_customer_refresh';
 
 export interface SerializedCustomerProfile {
   id: string;
@@ -71,7 +85,64 @@ export class CustomerAuthService {
     private readonly emailService: CustomerEmailService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
+    @Optional() private readonly securityBanService?: SecurityBanService,
+    @Optional() private readonly securityEventsService?: SecurityEventsService,
+    @Optional()
+    @InjectModel(CustomerRefreshToken.name)
+    private readonly refreshTokenModel?: Model<CustomerRefreshTokenDocument>,
+    @Optional() @InjectConnection() private readonly connection?: Connection,
+    @Optional()
+    @Inject(forwardRef(() => CustomersFinanceService))
+    private readonly financeService?: CustomersFinanceService,
   ) {}
+
+  private readonly googleOAuthClient = new OAuth2Client();
+
+  private async runWithOptionalTransaction<T>(
+    work: (session: ClientSession | null) => Promise<T>,
+  ): Promise<T> {
+    if (!this.connection) {
+      return work(null);
+    }
+    const session = await this.connection.startSession();
+    try {
+      let result!: T;
+      await session.withTransaction(async () => {
+        result = await work(session);
+      });
+      return result;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (
+        msg.includes('Transaction numbers are only allowed') ||
+        msg.includes('replica set')
+      ) {
+        return work(null);
+      }
+      throw err;
+    } finally {
+      await session.endSession();
+    }
+  }
+
+  private async ensureWallet(
+    customerId: CustomerDocument['_id'],
+    session: ClientSession | null,
+  ): Promise<CustomerWalletDocument> {
+    if (this.financeService) {
+      return this.financeService.ensureWalletForCustomer(customerId, session);
+    }
+    const existing = await this.walletModel
+      .findOne({ customerId })
+      .session(session)
+      .exec();
+    if (existing) return existing;
+    const [created] = await this.walletModel.create(
+      [{ customerId, balance: 0, currency: 'EGP' }],
+      session ? { session } : undefined,
+    );
+    return created;
+  }
 
   private hashOtp(code: string): string {
     return createHash('sha256').update(code).digest('hex');
@@ -99,8 +170,10 @@ export class CustomerAuthService {
     }
   }
 
-  private buildCookieOptions(maxAgeMs: number): CookieOptions {
-    const secure = this.configService.get<boolean>('cookies.secure') ?? false;
+  private buildCookieOptions(maxAgeMs: number, path = '/'): CookieOptions {
+    const isProd = this.configService.get<string>('nodeEnv') === 'production';
+    const secure =
+      this.configService.get<boolean>('cookies.secure') ?? isProd;
     const sameSite =
       this.configService.get<'lax' | 'strict' | 'none'>('cookies.sameSite') ||
       'lax';
@@ -110,39 +183,64 @@ export class CustomerAuthService {
       httpOnly: true,
       secure,
       sameSite,
-      path: '/',
+      path,
       maxAge: maxAgeMs,
       ...(domain ? { domain } : {}),
     };
   }
 
-  private issueCustomerCookie(
+  private async issueCustomerCookie(
     res: Response,
     customer: CustomerDocument,
     rememberMe = true,
-  ): void {
-    const ttlSeconds = rememberMe ? 7 * 24 * 60 * 60 : 12 * 60 * 60;
+    familyIdOverride?: string,
+  ): Promise<void> {
+    const accessTtlSeconds = 15 * 60; // Short-lived access token (15 min)
+    const refreshTtlSeconds = rememberMe ? 7 * 24 * 60 * 60 : 12 * 60 * 60;
+    const tokenVersion = customer.tokenVersion ?? 0;
+
     const token = this.jwtService.sign(
       {
         sub: customer._id.toString(),
         email: customer.email,
         type: 'customer',
+        tokenVersion,
       },
       {
         secret: this.configService.get<string>('jwt.accessSecret'),
-        expiresIn: ttlSeconds,
+        expiresIn: accessTtlSeconds,
       },
     );
 
     res.cookie(
       CUSTOMER_ACCESS_COOKIE,
       token,
-      this.buildCookieOptions(ttlSeconds * 1000),
+      this.buildCookieOptions(accessTtlSeconds * 1000, '/'),
     );
+
+    if (this.refreshTokenModel) {
+      const rawRefresh = randomBytes(48).toString('hex');
+      const tokenHash = createHash('sha256').update(rawRefresh).digest('hex');
+      const familyId = familyIdOverride || randomBytes(16).toString('hex');
+      await this.refreshTokenModel.create({
+        customerId: customer._id,
+        tokenHash,
+        familyId,
+        tokenVersion,
+        expiresAt: new Date(Date.now() + refreshTtlSeconds * 1000),
+      });
+      res.cookie(
+        CUSTOMER_REFRESH_COOKIE,
+        rawRefresh,
+        this.buildCookieOptions(refreshTtlSeconds * 1000, '/api/v1/auth'),
+      );
+    }
   }
 
   clearCustomerCookie(res: Response): void {
-    const secure = this.configService.get<boolean>('cookies.secure') ?? false;
+    const isProd = this.configService.get<string>('nodeEnv') === 'production';
+    const secure =
+      this.configService.get<boolean>('cookies.secure') ?? isProd;
     const sameSite =
       this.configService.get<'lax' | 'strict' | 'none'>('cookies.sameSite') ||
       'lax';
@@ -152,6 +250,13 @@ export class CustomerAuthService {
       secure,
       sameSite,
       path: '/',
+      ...(domain ? { domain } : {}),
+    });
+    res.clearCookie(CUSTOMER_REFRESH_COOKIE, {
+      httpOnly: true,
+      secure,
+      sameSite,
+      path: '/api/v1/auth',
       ...(domain ? { domain } : {}),
     });
   }
@@ -379,7 +484,7 @@ export class CustomerAuthService {
 
     await this.pendingModel.deleteOne({ _id: pending._id }).exec();
 
-    this.issueCustomerCookie(res, customer, true);
+    await this.issueCustomerCookie(res, customer, true);
 
     return {
       customer: this.serializeCustomer(customer, 0),
@@ -411,6 +516,8 @@ export class CustomerAuthService {
       );
     }
 
+    this.securityBanService?.assertCustomerNotSecurityBanned(customer);
+
     if (customer.status !== 'active') {
       throw new ForbiddenException(
         'هذا الحساب غير نشط حالياً. يرجى التواصل مع الدعم الفني.',
@@ -429,11 +536,299 @@ export class CustomerAuthService {
       .lean()
       .exec();
 
-    this.issueCustomerCookie(res, customer, dto.rememberMe ?? true);
+    await this.issueCustomerCookie(res, customer, dto.rememberMe ?? true);
 
     return {
       customer: this.serializeCustomer(customer, wallet?.balance ?? 0),
     };
+  }
+
+  async verifyGoogleIdToken(credential: string): Promise<{
+    googleId: string;
+    email: string;
+    firstName: string;
+    lastName: string;
+    displayName: string;
+    avatarUrl: string;
+  }> {
+    const clientId =
+      this.configService.get<string>('google.clientId')?.trim() ||
+      process.env.GOOGLE_CLIENT_ID?.trim() ||
+      '';
+    if (!clientId) {
+      throw new BadRequestException(
+        'تسجيل الدخول عبر Google غير مهيأ حالياً على الخادم.',
+      );
+    }
+
+    let payload:
+      | {
+          sub?: string;
+          email?: string;
+          email_verified?: boolean;
+          iss?: string;
+          exp?: number;
+          given_name?: string;
+          family_name?: string;
+          name?: string;
+          picture?: string;
+        }
+      | undefined;
+
+    try {
+      const ticket = await this.googleOAuthClient.verifyIdToken({
+        idToken: credential,
+        audience: clientId,
+      });
+      payload = ticket.getPayload();
+    } catch {
+      throw new UnauthorizedException('رمز التحقق من Google غير صالح أو منتهي.');
+    }
+
+    if (!payload || !payload.sub || !payload.email) {
+      throw new UnauthorizedException('بيانات حساب Google غير مكتملة.');
+    }
+
+    if (
+      payload.iss !== 'accounts.google.com' &&
+      payload.iss !== 'https://accounts.google.com'
+    ) {
+      throw new UnauthorizedException('مصدر رمز Google غير موثوق.');
+    }
+
+    if (!payload.exp || payload.exp * 1000 <= Date.now()) {
+      throw new UnauthorizedException('انتهت صلاحية رمز Google، يرجى المحاولة مرة أخرى.');
+    }
+
+    if (payload.email_verified !== true) {
+      throw new UnauthorizedException(
+        'يجب أن يكون البريد الإلكتروني موثقاً لدى Google.',
+      );
+    }
+
+    const email = payload.email.trim().toLowerCase();
+    const firstName = (payload.given_name || email.split('@')[0] || 'عميل').trim();
+    const lastName = (payload.family_name || '').trim();
+    const displayName = (
+      payload.name || `${firstName} ${lastName}`.trim()
+    ).trim();
+
+    return {
+      googleId: payload.sub.trim(),
+      email,
+      firstName,
+      lastName,
+      displayName: displayName || firstName,
+      avatarUrl: (payload.picture || '').trim(),
+    };
+  }
+
+  async loginWithGoogle(dto: GoogleCustomerLoginDto, res: Response) {
+    const profile = await this.verifyGoogleIdToken(dto.credential);
+
+    const resolveOrCreate = async (): Promise<{
+      customer: CustomerDocument;
+      walletBalance: number;
+    }> => {
+      return this.runWithOptionalTransaction(async (session) => {
+        const [byGoogleId, byEmail] = await Promise.all([
+          this.customerModel
+            .findOne({ googleId: profile.googleId })
+            .select('+passwordHash')
+            .session(session)
+            .exec(),
+          this.customerModel
+            .findOne({ email: profile.email })
+            .select('+passwordHash')
+            .session(session)
+            .exec(),
+        ]);
+
+        if (
+          byGoogleId &&
+          byEmail &&
+          byGoogleId._id.toString() !== byEmail._id.toString()
+        ) {
+          throw new ConflictException(
+            'حساب Google هذا مرتبط بحساب عميل آخر بالفعل.',
+          );
+        }
+
+        const existing = byGoogleId ?? byEmail;
+        if (existing) {
+          this.securityBanService?.assertCustomerNotSecurityBanned(existing);
+          if (existing.status !== 'active') {
+            throw new ForbiddenException(
+              'هذا الحساب غير نشط حالياً. يرجى التواصل مع الدعم الفني.',
+            );
+          }
+
+          if (existing.googleId && existing.googleId !== profile.googleId) {
+            throw new ConflictException(
+              'هذا البريد الإلكتروني مرتبط بحساب Google مختلف.',
+            );
+          }
+
+          if (!existing.googleId) {
+            existing.googleId = profile.googleId;
+          }
+          existing.emailVerified = true;
+          existing.authProvider = existing.passwordHash ? 'both' : 'google';
+          if (!/^#\d{4}$/.test(existing.customerCode || '')) {
+            existing.customerCode = await this.generateCustomerCode();
+          }
+          existing.lastLoginAt = new Date();
+          await existing.save({ session: session ?? undefined });
+
+          const wallet = await this.ensureWallet(existing._id, session);
+          return { customer: existing, walletBalance: wallet.balance ?? 0 };
+        }
+
+        // First-time Google registration -> customer role only, balance 0
+        const customerCode = await this.generateCustomerCode();
+        const usernameSuffix = randomBytes(4).toString('hex');
+        const [created] = await this.customerModel.create(
+          [
+            {
+              customerCode,
+              displayName: profile.displayName,
+              firstName: profile.firstName,
+              lastName: profile.lastName,
+              avatarUrl: profile.avatarUrl,
+              email: profile.email,
+              username: `g_${usernameSuffix}`,
+              passwordHash: null,
+              emailVerified: true,
+              googleId: profile.googleId,
+              authProvider: 'google',
+              role: 'CUSTOMER',
+              tier: '',
+              currency: 'EGP',
+              status: 'active',
+              lastLoginAt: new Date(),
+            },
+          ],
+          session ? { session } : undefined,
+        );
+
+        const wallet = await this.ensureWallet(created._id, session);
+        return { customer: created, walletBalance: wallet.balance ?? 0 };
+      });
+    };
+
+    let outcome: { customer: CustomerDocument; walletBalance: number };
+    try {
+      outcome = await resolveOrCreate();
+    } catch (err: unknown) {
+      if ((err as { code?: number })?.code === 11000) {
+        // Concurrent first-time Google login race -> re-run once to link/login existing
+        outcome = await resolveOrCreate();
+      } else {
+        throw err;
+      }
+    }
+
+    await this.issueCustomerCookie(
+      res,
+      outcome.customer,
+      dto.rememberMe ?? true,
+    );
+
+    return {
+      customer: this.serializeCustomer(
+        outcome.customer,
+        outcome.walletBalance,
+      ),
+    };
+  }
+
+  async refreshSession(
+    refreshToken: string | undefined,
+    res: Response,
+  ): Promise<{ ok: true }> {
+    if (!refreshToken || !this.refreshTokenModel) {
+      throw new UnauthorizedException('يرجى تسجيل الدخول للمتابعة.');
+    }
+    const tokenHash = createHash('sha256').update(refreshToken).digest('hex');
+    const stored = await this.refreshTokenModel
+      .findOne({ tokenHash })
+      .exec();
+
+    if (!stored) {
+      this.clearCustomerCookie(res);
+      throw new UnauthorizedException('انتهت صلاحية الجلسة، يرجى تسجيل الدخول.');
+    }
+
+    // Reuse detection: if an already-rotated token is presented, revoke entire family & bump tokenVersion
+    if (stored.revokedAt) {
+      if (this.securityEventsService) {
+        await this.securityEventsService.revokeAllCustomerSessions(
+          stored.customerId,
+        );
+      } else {
+        await this.refreshTokenModel
+          .updateMany(
+            { familyId: stored.familyId, revokedAt: null },
+            { $set: { revokedAt: new Date() } },
+          )
+          .exec();
+      }
+      this.clearCustomerCookie(res);
+      throw new UnauthorizedException(
+        'تم اكتشاف إعادة استخدام رمز الجلسة، يرجى تسجيل الدخول من جديد.',
+      );
+    }
+
+    if (stored.expiresAt.getTime() <= Date.now()) {
+      this.clearCustomerCookie(res);
+      throw new UnauthorizedException('انتهت صلاحية الجلسة، يرجى تسجيل الدخول.');
+    }
+
+    const customer = await this.customerModel.findById(stored.customerId).exec();
+    if (!customer || customer.status !== 'active') {
+      this.clearCustomerCookie(res);
+      throw new UnauthorizedException('الحساب غير متاح.');
+    }
+
+    this.securityBanService?.assertCustomerNotSecurityBanned(customer);
+
+    if ((stored.tokenVersion ?? 0) !== (customer.tokenVersion ?? 0)) {
+      this.clearCustomerCookie(res);
+      throw new UnauthorizedException('تم إنهاء الجلسة، يرجى تسجيل الدخول.');
+    }
+
+    // Rotate refresh token atomically within the same family
+    const rotated = await this.refreshTokenModel
+      .findOneAndUpdate(
+        { _id: stored._id, revokedAt: null },
+        { $set: { revokedAt: new Date() } },
+        { new: true },
+      )
+      .exec();
+
+    if (!rotated) {
+      this.clearCustomerCookie(res);
+      throw new UnauthorizedException('انتهت صلاحية الجلسة، يرجى تسجيل الدخول.');
+    }
+
+    await this.issueCustomerCookie(res, customer, true, stored.familyId);
+    return { ok: true };
+  }
+
+  async logoutEverywhere(
+    accessToken: string | undefined,
+    res: Response,
+  ): Promise<{ ok: true }> {
+    const customer = await this.authenticateCustomerToken(accessToken);
+    if (this.securityEventsService) {
+      await this.securityEventsService.revokeAllCustomerSessions(customer._id);
+    } else {
+      await this.customerModel
+        .updateOne({ _id: customer._id }, { $inc: { tokenVersion: 1 } })
+        .exec();
+    }
+    this.clearCustomerCookie(res);
+    return { ok: true };
   }
 
   private async authenticateCustomerToken(
@@ -443,9 +838,13 @@ export class CustomerAuthService {
       throw new UnauthorizedException('يرجى تسجيل الدخول للمتابعة.');
     }
 
-    let payload: { sub?: string; type?: string };
+    let payload: { sub?: string; type?: string; tokenVersion?: number };
     try {
-      payload = this.jwtService.verify<{ sub?: string; type?: string }>(token, {
+      payload = this.jwtService.verify<{
+        sub?: string;
+        type?: string;
+        tokenVersion?: number;
+      }>(token, {
         secret: this.configService.get<string>('jwt.accessSecret'),
       });
     } catch {
@@ -457,7 +856,17 @@ export class CustomerAuthService {
     }
 
     const customer = await this.customerModel.findById(payload.sub).exec();
-    if (!customer || customer.status !== 'active') {
+    if (!customer) {
+      throw new UnauthorizedException('الحساب غير متاح.');
+    }
+    if (
+      typeof payload.tokenVersion === 'number' &&
+      payload.tokenVersion !== (customer.tokenVersion ?? 0)
+    ) {
+      throw new UnauthorizedException('تم إنهاء الجلسة، يرجى تسجيل الدخول.');
+    }
+    this.securityBanService?.assertCustomerNotSecurityBanned(customer);
+    if (customer.status !== 'active') {
       throw new UnauthorizedException('الحساب غير متاح.');
     }
 
@@ -536,6 +945,25 @@ export class CustomerAuthService {
     customer.lastName = lastName;
     customer.displayName = `${firstName} ${lastName}`.trim();
     customer.phone = phone;
+    await customer.save();
+
+    const balance = await this.getWalletBalance(customer._id);
+    return {
+      customer: this.serializeCustomer(customer, balance),
+    };
+  }
+
+  async completeMyProfile(
+    token: string | undefined,
+    dto: CompleteCustomerProfileDto,
+  ) {
+    const customer = await this.authenticateCustomerToken(token);
+
+    customer.countryName = dto.countryName.trim();
+    customer.phone = dto.phone.trim();
+    customer.currency = (dto.currency || customer.currency || 'EGP')
+      .trim()
+      .toUpperCase();
     await customer.save();
 
     const balance = await this.getWalletBalance(customer._id);

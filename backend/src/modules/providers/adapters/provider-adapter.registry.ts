@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import type { ProviderAdapterType } from '../schemas/service-provider.schema';
 import { BrandOneCardAdapter } from './brand-one-card.adapter';
+import { ClientApiV1Adapter } from './client-api-v1.adapter';
 import {
   CustomRestAdapter,
   SmmV2Adapter,
@@ -28,6 +29,19 @@ const ADAPTER_DESCRIPTORS: Record<
   ProviderAdapterType,
   Omit<RegisteredAdapterDescriptor, 'adapterType'>
 > = {
+  'client-api-v1': {
+    label: 'Client API v1 (Top1Store / Gunes-Tek)',
+    defaultBaseUrl: '',
+    defaultAuthType: 'api-token',
+    defaultAuthParamName: 'api-token',
+    defaultOrderMethod: 'GET',
+    defaultEndpoints: {
+      profile: '/client/api/profile',
+      products: '/client/api/products',
+      order: '/client/api/newOrder/{productId}/params',
+      status: '/client/api/check',
+    },
+  },
   technorex_compatible: {
     label: 'Brand One Card (Technorex Compatible)',
     defaultBaseUrl: 'https://api.brand-one-card.com',
@@ -105,12 +119,31 @@ export class ProviderAdapterRegistry {
     smmV2Adapter: SmmV2Adapter,
     customRestAdapter: CustomRestAdapter,
     manualAdapter: ManualProviderAdapter,
+    clientApiV1Adapter?: ClientApiV1Adapter,
   ) {
+    if (clientApiV1Adapter) {
+      this.register(clientApiV1Adapter);
+    }
     this.register(brandOneCardAdapter);
     this.register(top1StoreAdapter);
     this.register(smmV2Adapter);
     this.register(customRestAdapter);
     this.register(manualAdapter);
+  }
+
+  resolveOrderAdapter(adapterKey?: string): IProviderAdapter {
+    if (
+      !adapterKey ||
+      adapterKey === 'client-api-v1' ||
+      adapterKey === 'top1store' ||
+      adapterKey === 'technorex_compatible'
+    ) {
+      return (
+        this.adapters.get('client-api-v1') ??
+        this.getAdapter((adapterKey as ProviderAdapterType) || 'top1store')
+      );
+    }
+    return this.getAdapter(adapterKey as ProviderAdapterType);
   }
 
   register(adapter: IProviderAdapter): void {

@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { SafeImage } from "@/components/store/SafeImage";
+import { customerFetch } from "@/lib/api/customer-client";
 import {
   addCustomerFavoriteApi,
   fetchCustomerFavoritesApi,
@@ -18,10 +19,7 @@ import {
   type PublicStoreProductPackage,
   type PublicStoreProductServer,
 } from "@/lib/api/storefront";
-import {
-  useActiveDisplayCurrency,
-  useUpdateCustomerCurrencyPreference,
-} from "@/lib/hooks/useStorefrontCatalog";
+import { useActiveDisplayCurrency } from "@/lib/hooks/useStorefrontCatalog";
 import type {
   ProductFulfillmentType,
   ProductOpeningType,
@@ -30,7 +28,6 @@ import type {
 import {
   convertStoreAmountToCurrency,
   formatDecimalWithCommas,
-  multiplyStoreAmount,
   STORE_BASE_CURRENCY_SYMBOL,
 } from "@/lib/utils/currency-conversion";
 
@@ -140,12 +137,9 @@ export function PurchaseModal({
 
   const {
     storeRatePerUsd,
-    activeCurrencies,
-    selectedCode,
     activeSecondaryCurrency,
     isAuthenticatedCustomer,
   } = useActiveDisplayCurrency({ isLoggedIn: !isPreview });
-  const updateCurrencyMutation = useUpdateCustomerCurrencyPreference();
 
   const servers = useMemo(
     () => (Array.isArray(product.servers) ? product.servers : []),
@@ -227,7 +221,9 @@ export function PurchaseModal({
   });
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [comingSoonTriggered, setComingSoonTriggered] = useState(false);
+  const [submittingOrder, setSubmittingOrder] = useState(false);
+  const [orderError, setOrderError] = useState<string | null>(null);
+  const [orderSuccess, setOrderSuccess] = useState<string | null>(null);
   const [favoriteGuestNotice, setFavoriteGuestNotice] = useState(false);
   const [favoriteToast, setFavoriteToast] = useState<string | null>(null);
 
@@ -312,13 +308,9 @@ export function PurchaseModal({
     return parsed;
   }, [quantityField, isPreview, fieldValues]);
 
-  // Amendment B: Compute total in store currency FIRST (unitPrice × quantity),
+  // Amendment B: Compute total in store currency FIRST (ceil2(unitPrice × quantity)),
   // then convert THAT total to the secondary currency using the shared helper.
   const unitPriceStr = String(unitPrice ?? 0);
-  const totalInStoreCurrencyStr = useMemo(
-    () => multiplyStoreAmount(unitPriceStr, effectiveQuantity),
-    [unitPriceStr, effectiveQuantity]
-  );
 
   const convertedUnitPrice = useMemo(
     () =>
@@ -330,16 +322,6 @@ export function PurchaseModal({
     [unitPriceStr, storeRatePerUsd, activeSecondaryCurrency]
   );
 
-  const convertedTotalPrice = useMemo(
-    () =>
-      convertStoreAmountToCurrency(
-        totalInStoreCurrencyStr,
-        storeRatePerUsd,
-        activeSecondaryCurrency
-      ),
-    [totalInStoreCurrencyStr, storeRatePerUsd, activeSecondaryCurrency]
-  );
-
   const resolvedImage =
     resolveStoreAssetUrl(product.banner) || resolveStoreAssetUrl(product.logo);
   const fallbackIcon = resolveMaterialIconName(
@@ -347,9 +329,16 @@ export function PurchaseModal({
     DEFAULT_PRODUCT_ICON
   );
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (isPreview) return;
+    if (isPreview || submittingOrder) return;
+    setOrderError(null);
+    setOrderSuccess(null);
+
+    if (!isAuthenticatedCustomer) {
+      setOrderError("يرجى تسجيل الدخول أولاً لإتمام الطلب.");
+      return;
+    }
 
     const nextErrors: Record<string, string> = {};
     for (const field of sortedFields) {
@@ -361,11 +350,63 @@ export function PurchaseModal({
 
     setFieldErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) {
-      setComingSoonTriggered(false);
       return;
     }
 
-    setComingSoonTriggered(true);
+    if (!product.id) {
+      setOrderError("معرف المنتج غير متوفر.");
+      return;
+    }
+
+    const params: Record<string, string | number | boolean> = {};
+    for (const field of sortedFields) {
+      const raw = (fieldValues[field.id] ?? "").trim();
+      if (raw) {
+        params[field.id] = raw;
+      }
+    }
+
+    setSubmittingOrder(true);
+    try {
+      const response = await customerFetch(
+        "/orders",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            storeProductId: product.id,
+            quantity: effectiveQuantity,
+            serverId: selectedServer?.id || undefined,
+            packageId: selectedPackage?.id || undefined,
+            params,
+          }),
+        },
+        { skipAuthRedirect: true }
+      );
+      const json = (await response.json().catch(() => ({}))) as {
+        message?: string;
+        order?: { orderNumber?: string };
+      };
+      if (!response.ok) {
+        throw new Error(
+          json.message || "تعذر إتمام الطلب، يرجى المحاولة مرة أخرى."
+        );
+      }
+
+      setOrderSuccess(
+        json.message ||
+          `تم استلام طلبك بنجاح${json.order?.orderNumber ? ` (${json.order.orderNumber})` : ""}.`
+      );
+      void queryClient.invalidateQueries({ queryKey: ["customer"] });
+    } catch (err) {
+      setOrderError(
+        err instanceof Error
+          ? err.message
+          : "تعذر إتمام الطلب، يرجى المحاولة مرة أخرى."
+      );
+    } finally {
+      setSubmittingOrder(false);
+    }
   };
 
   const windowContent = (
@@ -506,32 +547,6 @@ export function PurchaseModal({
                     ? `سعر الباقة (${selectedPackage.name})`
                     : "السعر الأساسي"}
               </span>
-              {!isPreview &&
-                isAuthenticatedCustomer &&
-                activeCurrencies.length > 0 && (
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[10px] text-on-surface-variant">
-                      العملة الإضافية:
-                    </span>
-                    <select
-                      aria-label="اختيار العملة الإضافية"
-                      value={selectedCode ?? ""}
-                      disabled={updateCurrencyMutation.isPending}
-                      onChange={(e) => {
-                        const val = e.target.value.trim();
-                        updateCurrencyMutation.mutate(val ? val : null);
-                      }}
-                      className="h-6 px-2 rounded-lg bg-surface-container-high border border-outline-variant/30 text-[11px] font-bold text-primary focus:outline-none cursor-pointer"
-                    >
-                      <option value="">بدون</option>
-                      {activeCurrencies.map((c) => (
-                        <option key={c.code} value={c.code}>
-                          {c.nameAr} ({c.symbol})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
             </div>
             <div className="text-left shrink-0">
               <div className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-primary-container/20 border border-primary-container/40">
@@ -575,7 +590,8 @@ export function PurchaseModal({
                     type="button"
                     onClick={() => {
                       setSelectedServerId(srv.id);
-                      setComingSoonTriggered(false);
+                      setOrderError(null);
+                setOrderSuccess(null);
                     }}
                     className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
                       isSelected
@@ -610,7 +626,8 @@ export function PurchaseModal({
                       type="button"
                       onClick={() => {
                         setSelectedPackageId(pkg.id);
-                        setComingSoonTriggered(false);
+                        setOrderError(null);
+                        setOrderSuccess(null);
                       }}
                       className={`p-2.5 rounded-xl border text-right transition-all cursor-pointer ${
                         isPkgSelected
@@ -681,7 +698,8 @@ export function PurchaseModal({
                     return copy;
                   });
                 }
-                setComingSoonTriggered(false);
+                setOrderError(null);
+                setOrderSuccess(null);
               };
 
               return (
@@ -796,47 +814,21 @@ export function PurchaseModal({
           )}
         </div>
 
-        {/* Total Summary Row (Base currency + Secondary approximate currency) */}
-        <div className="p-3.5 rounded-xl bg-surface-container border border-surface-container-highest flex items-center justify-between">
-          <div>
-            <p className="text-xs font-bold text-on-surface">
-              الإجمالي المطلوب
-            </p>
-            <p className="text-[11px] text-secondary mt-0.5">
-              {quantityField && effectiveQuantity > 1
-                ? `${formatDecimalWithCommas(unitPriceStr)} ${STORE_BASE_CURRENCY_SYMBOL} × ${effectiveQuantity}`
-                : product.pricingType === "single" &&
-                    product.openingType !== "server_first"
-                  ? "السعر الثابت للمنتج"
-                  : selectedPackage
-                    ? `الباقة المختارة: ${selectedPackage.name}`
-                    : "السعر الإجمالي"}
-            </p>
-            {selectedPackage?.bonus && (
-              <p className="text-[11px] text-tertiary font-bold">
-                {selectedPackage.bonus}
-              </p>
-            )}
+        {!isPreview && orderError && (
+          <div
+            role="alert"
+            className="p-3 rounded-xl bg-error/15 border border-error/40 text-error text-xs font-bold text-center"
+          >
+            {orderError}
           </div>
-          <div className="text-left">
-            <p className="font-bold text-title-md text-primary-container">
-              {formatDecimalWithCommas(totalInStoreCurrencyStr)}{" "}
-              {STORE_BASE_CURRENCY_SYMBOL}
-            </p>
-            {convertedTotalPrice && (
-              <p className="text-[11px] font-bold text-tertiary mt-0.5">
-                {convertedTotalPrice.displayLine}
-              </p>
-            )}
-          </div>
-        </div>
+        )}
 
-        {!isPreview && comingSoonTriggered && (
+        {!isPreview && orderSuccess && (
           <div
             role="status"
-            className="p-3 rounded-xl bg-primary-container/15 border border-primary-container/40 text-primary-container text-xs font-bold text-center"
+            className="p-3 rounded-xl bg-tertiary/15 border border-tertiary/40 text-tertiary text-xs font-bold text-center"
           >
-            الشراء سيتفعّل قريباً
+            {orderSuccess}
           </div>
         )}
 
@@ -844,16 +836,14 @@ export function PurchaseModal({
         <div className="grid grid-cols-3 gap-2.5 pt-1">
           <button
             type={isPreview ? "button" : "submit"}
-            disabled={isPreview || comingSoonTriggered}
+            disabled={isPreview || submittingOrder}
             className="col-span-2 h-11 rounded-xl bg-primary-container text-on-primary font-bold text-label-lg flex items-center justify-center gap-2 opacity-95 hover:brightness-110 transition-all cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed"
           >
             <span className="material-symbols-outlined text-[18px]">
               shopping_Bag
             </span>
             <span>
-              {!isPreview && comingSoonTriggered
-                ? "الشراء سيتفعّل قريباً"
-                : "شراء"}
+              {!isPreview && submittingOrder ? "جاري تنفيذ الطلب..." : "شراء"}
             </span>
           </button>
 

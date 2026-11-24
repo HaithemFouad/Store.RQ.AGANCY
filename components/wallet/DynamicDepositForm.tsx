@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
+import { ActiveDepositBlockerCard } from "@/components/wallet/ActiveDepositBlocker";
 import { DepositAmountCalculator } from "@/components/wallet/DepositAmountCalculator";
 import {
   DynamicFormField,
@@ -10,7 +12,12 @@ import {
 import { PaymentInstructions } from "@/components/wallet/PaymentInstructions";
 import { ReceiptUploader } from "@/components/wallet/ReceiptUploader";
 import { USER_ROUTES } from "@/data/user-data";
-import { submitCustomerDepositApi } from "@/lib/api/customer-payment-methods";
+import {
+  DepositConflictError,
+  submitCustomerDepositApi,
+  uploadDepositReceiptApi,
+  type CustomerDepositRequest,
+} from "@/lib/api/customer-payment-methods";
 import {
   getHistoricalReceiptRecords,
   submitCustomerDepositRequest,
@@ -28,7 +35,10 @@ interface DynamicDepositFormProps {
 }
 
 export function DynamicDepositForm({ method }: DynamicDepositFormProps) {
+  const router = useRouter();
   const storageKey = `rokn_deposit_draft_${method.slug}`;
+  const [conflictDeposit, setConflictDeposit] =
+    useState<CustomerDepositRequest | null>(null);
 
   const [amountValue, setAmountValue] = useState<string>(
     String(method.financialSettings.minAmount)
@@ -236,27 +246,50 @@ export function DynamicDepositForm({ method }: DynamicDepositFormProps) {
           "—"
       ).trim() || "—";
 
+    const fallbackSenderField = method.formSchema.find(
+      (f) =>
+        f.type === "phone" ||
+        f.key.toLowerCase().includes("sender") ||
+        f.label.includes("المحول")
+    );
     const senderVal = String(
       fieldValues.sender_phone ||
+        fieldValues.sender_number ||
         fieldValues.sender_account ||
         fieldValues.sender_ipa ||
+        fieldValues.sender_ipa_or_name ||
+        fieldValues.sender_full_name ||
+        fieldValues.phone ||
+        (fallbackSenderField ? fieldValues[fallbackSenderField.key] : "") ||
         ""
     ).trim();
 
     let serverDepositId = reqId;
+    let serverDepositNumber: string | null = null;
     try {
+      let uploadedReceiptUrl: string | undefined;
+      if (receiptFile) {
+        uploadedReceiptUrl = await uploadDepositReceiptApi(receiptFile);
+      }
       const apiRes = await submitCustomerDepositApi({
         amount: calc.creditedStoreBalance,
         paymentMethod: method.name,
+        senderNumber: senderVal || undefined,
         transactionReference: refVal !== "—" ? refVal : "",
+        receiptUrl: uploadedReceiptUrl,
         internalNotes:
           typeof fieldValues.client_notes === "string"
             ? fieldValues.client_notes
             : "",
       });
       serverDepositId = apiRes.id;
+      serverDepositNumber = apiRes.depositNumber ?? null;
     } catch (err) {
       setSubmitting(false);
+      if (err instanceof DepositConflictError && err.activeDeposit) {
+        setConflictDeposit(err.activeDeposit);
+        return;
+      }
       setErrors({
         amount:
           err instanceof Error ? err.message : "تعذر إرسال طلب الإيداع للخادم.",
@@ -319,13 +352,18 @@ export function DynamicDepositForm({ method }: DynamicDepositFormProps) {
     }
 
     setSubmitting(false);
-    setSubmittedRequestId(`#${createdDeposit.id}`);
+    setSubmittedRequestId(`#${serverDepositNumber || createdDeposit.id}`);
     try {
       sessionStorage.removeItem(storageKey);
     } catch {
       // Ignore
     }
+    router.push(`/deposit/${serverDepositId}`);
   };
+
+  if (conflictDeposit) {
+    return <ActiveDepositBlockerCard deposit={conflictDeposit} />;
+  }
 
   const numericAmount = parseFloat(amountValue) || 0;
   const summary = calculateDepositSummary(method, numericAmount);

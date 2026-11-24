@@ -9,7 +9,12 @@ import {
   AuthFloatingSupportButton,
 } from "@/components/auth/AuthShared";
 import { useRegistration } from "@/components/auth/RegistrationContext";
-import { startCustomerRegistrationApi } from "@/lib/api/customer-auth";
+import {
+  completeCustomerProfileApi,
+  getCustomerMeApi,
+  startCustomerRegistrationApi,
+  type CustomerProfile,
+} from "@/lib/api/customer-auth";
 import { STORE_CONFIG } from "@/lib/config";
 
 interface CountryOption {
@@ -45,7 +50,44 @@ export default function CompleteInformationPage() {
   const [isCountryOpen, setIsCountryOpen] = useState(false);
   const [phoneError, setPhoneError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [authenticatedCustomer, setAuthenticatedCustomer] =
+    useState<CustomerProfile | null>(null);
   const dropdownContainerRef = useRef<HTMLDivElement | null>(null);
+  const updateDataRef = useRef(updateData);
+
+  useEffect(() => {
+    updateDataRef.current = updateData;
+  }, [updateData]);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await getCustomerMeApi();
+        if (!active || !res?.customer) return;
+        setAuthenticatedCustomer(res.customer);
+        const country = res.customer.countryName?.trim();
+        if (country) {
+          const matched = COUNTRY_OPTIONS.find((c) => c.name === country);
+          if (matched) {
+            updateDataRef.current({
+              countryName: matched.name,
+              countryFlag: matched.flag,
+              countryDialCode: matched.dialCode,
+            });
+          }
+        }
+        if (res.customer.currency === "EGP") {
+          updateDataRef.current({ currency: "EGP" });
+        }
+      } catch {
+        // Unauthenticated visitor continuing normal email registration
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -80,6 +122,31 @@ export default function CompleteInformationPage() {
       return;
     }
 
+    if (authenticatedCustomer) {
+      setSubmitting(true);
+      try {
+        await completeCustomerProfileApi({
+          countryName: data.countryName,
+          phone: `${data.countryDialCode}${sanitizedPhone}`,
+          currency: data.currency,
+          ...(data.referralCode.trim()
+            ? { referralCode: data.referralCode.trim() }
+            : {}),
+        });
+        router.push("/home_user");
+        router.refresh();
+      } catch (err) {
+        setPhoneError(
+          err instanceof Error
+            ? err.message
+            : "تعذر حفظ البيانات، يرجى المحاولة مرة أخرى."
+        );
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     if (
       !data.firstName.trim() ||
       !data.lastName.trim() ||
@@ -102,7 +169,9 @@ export default function CompleteInformationPage() {
         countryName: data.countryName,
         phone: `${data.countryDialCode}${sanitizedPhone}`,
         currency: data.currency,
-        referralCode: data.referralCode.trim(),
+        ...(data.referralCode.trim()
+          ? { referralCode: data.referralCode.trim() }
+          : {}),
       });
       router.push("/email-confirmation");
     } catch (err) {

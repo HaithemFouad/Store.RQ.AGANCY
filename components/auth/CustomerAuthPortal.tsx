@@ -3,15 +3,56 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AuthAmbientBackdrop,
   AuthFloatingSupportButton,
 } from "@/components/auth/AuthShared";
 import { useRegistration } from "@/components/auth/RegistrationContext";
-import { loginCustomerApi } from "@/lib/api/customer-auth";
+import {
+  googleLoginCustomerApi,
+  loginCustomerApi,
+} from "@/lib/api/customer-auth";
+import { AUTH_NOTICE_STORAGE_KEY } from "@/lib/api/customer-client";
 import { STORE_CONFIG } from "@/lib/config";
 import type { AuthModalMode } from "@/types/store";
+
+interface GoogleCredentialResponse {
+  credential?: string;
+}
+
+interface GoogleAccountsIdApi {
+  initialize: (config: {
+    client_id: string;
+    callback: (response: GoogleCredentialResponse) => void;
+    cancel_on_tap_outside?: boolean;
+  }) => void;
+  renderButton: (
+    parent: HTMLElement,
+    options: {
+      theme?: "outline" | "filled_blue" | "filled_black";
+      size?: "large" | "medium" | "small";
+      text?: "signin_with" | "signup_with" | "continue_with" | "signin";
+      shape?: "rectangular" | "pill" | "circle" | "square";
+      width?: number;
+      locale?: string;
+    }
+  ) => void;
+}
+
+declare global {
+  interface Window {
+    google?: {
+      accounts?: {
+        id?: GoogleAccountsIdApi;
+      };
+    };
+  }
+}
+
+const GOOGLE_CLIENT_ID = (
+  process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || ""
+).trim();
 
 export function CustomerAuthPortal({
   initialMode = "login",
@@ -31,11 +72,31 @@ export function CustomerAuthPortal({
   const [identifierError, setIdentifierError] = useState(false);
   const [passwordError, setPasswordError] = useState(false);
   const [loginSubmitting, setLoginSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
+  const [googleReady, setGoogleReady] = useState(false);
+  const googleBusyRef = useRef(false);
+  const googleBtnRef = useRef<HTMLDivElement | null>(null);
   const [statusMessage, setStatusMessage] = useState<{
     type: "info" | "warning" | "error";
     icon: string;
     text: string;
   } | null>(null);
+
+  useEffect(() => {
+    try {
+      const notice = sessionStorage.getItem(AUTH_NOTICE_STORAGE_KEY);
+      if (notice) {
+        sessionStorage.removeItem(AUTH_NOTICE_STORAGE_KEY);
+        setStatusMessage({
+          type: "warning",
+          icon: "gpp_maybe",
+          text: notice,
+        });
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   // Register state
   const [showRegisterPassword, setShowRegisterPassword] = useState(false);
@@ -204,8 +265,119 @@ export function CustomerAuthPortal({
     }
   };
 
-  const handleGoogleSignIn = () => {
-    router.push("/");
+  const handleGoogleCredential = useCallback(
+    async (response: GoogleCredentialResponse) => {
+      if (!response?.credential) {
+        // User cancelled or dismissed Google dialog — do nothing
+        return;
+      }
+      if (googleBusyRef.current) return;
+      googleBusyRef.current = true;
+      setGoogleSubmitting(true);
+      setStatusMessage(null);
+      setFormError(null);
+
+      try {
+        const res = await googleLoginCustomerApi({
+          credential: response.credential,
+          rememberMe,
+        });
+        const needsProfileCompletion =
+          !res.customer?.phone?.trim() || !res.customer?.countryName?.trim();
+        router.push(
+          needsProfileCompletion ? "/complete-information" : "/home_user"
+        );
+        router.refresh();
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "تعذر تسجيل الدخول عبر Google، يرجى المحاولة مرة أخرى.";
+        setStatusMessage({
+          type: "error",
+          icon: "error",
+          text: msg,
+        });
+        setFormError(msg);
+      } finally {
+        googleBusyRef.current = false;
+        setGoogleSubmitting(false);
+      }
+    },
+    [rememberMe, router]
+  );
+
+  useEffect(() => {
+    if (!GOOGLE_CLIENT_ID || typeof window === "undefined") {
+      return;
+    }
+
+    const renderGoogleBtn = () => {
+      const idApi = window.google?.accounts?.id;
+      if (!idApi || !googleBtnRef.current) return false;
+      idApi.initialize({
+        client_id: GOOGLE_CLIENT_ID,
+        callback: (res) => {
+          void handleGoogleCredential(res);
+        },
+        cancel_on_tap_outside: true,
+      });
+      googleBtnRef.current.innerHTML = "";
+      idApi.renderButton(googleBtnRef.current, {
+        theme: "filled_black",
+        size: "large",
+        text: mode === "register" ? "signup_with" : "continue_with",
+        shape: "rectangular",
+        width: 380,
+        locale: "ar",
+      });
+      setGoogleReady(true);
+      return true;
+    };
+
+    if (renderGoogleBtn()) return;
+
+    const existingScript = document.querySelector<HTMLScriptElement>(
+      'script[src="https://accounts.google.com/gsi/client"]'
+    );
+    const onLoad = () => {
+      renderGoogleBtn();
+    };
+    const onError = () => {
+      setGoogleReady(false);
+    };
+
+    if (existingScript) {
+      existingScript.addEventListener("load", onLoad);
+      existingScript.addEventListener("error", onError);
+      return () => {
+        existingScript.removeEventListener("load", onLoad);
+        existingScript.removeEventListener("error", onError);
+      };
+    }
+
+    const script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.async = true;
+    script.defer = true;
+    script.addEventListener("load", onLoad);
+    script.addEventListener("error", onError);
+    document.head.appendChild(script);
+
+    return () => {
+      script.removeEventListener("load", onLoad);
+      script.removeEventListener("error", onError);
+    };
+  }, [handleGoogleCredential, mode]);
+
+  const handleGoogleFallbackClick = () => {
+    setStatusMessage({
+      type: "warning",
+      icon: "info",
+      text: GOOGLE_CLIENT_ID
+        ? "جاري تحميل خدمة Google، يرجى المحاولة بعد لحظة."
+        : "تسجيل الدخول عبر Google غير مهيأ حالياً (NEXT_PUBLIC_GOOGLE_CLIENT_ID غير مضبوط).",
+    });
   };
 
   return (
@@ -715,31 +887,65 @@ export function CustomerAuthPortal({
               </div>
 
               {/* Google Social Login Button */}
-              <button
-                type="button"
-                onClick={handleGoogleSignIn}
-                className="w-full bg-surface-bright hover:bg-surface-container-highest text-on-surface font-label-lg text-label-lg py-3 rounded-xl transition-all duration-200 flex items-center justify-center gap-3 active:scale-[0.98] shadow-sm cursor-pointer"
-              >
-                <svg className="w-5 h-5 flex-shrink-0" viewBox="0 0 24 24">
-                  <path
-                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.8-2.4 3.65v3h3.86c2.26-2.09 3.685-5.17 3.685-9.09z"
-                    fill="#4285F4"
-                  />
-                  <path
-                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.37 24 12 24z"
-                    fill="#34A853"
-                  />
-                  <path
-                    d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.61H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.39l3.98-3.1z"
-                    fill="#FBBC05"
-                  />
-                  <path
-                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.7 0 3.26 2.7 1.29 6.61l3.98 3.1c.95-2.85 3.6-4.96 6.73-4.96z"
-                    fill="#EA4335"
-                  />
-                </svg>
-                <span>المتابعة باستخدام Google</span>
-              </button>
+              {/* Official Google Identity Services Button */}
+              <div className="space-y-2">
+                {googleSubmitting && (
+                  <div className="w-full py-2.5 rounded-xl bg-surface-container-high text-on-surface text-center text-xs font-semibold">
+                    جاري تسجيل الدخول عبر Google...
+                  </div>
+                )}
+                <div
+                  className={`relative w-full overflow-hidden rounded-xl ${
+                    googleSubmitting ? "pointer-events-none opacity-60" : ""
+                  }`}
+                >
+                  <button
+                    type="button"
+                    disabled={googleSubmitting}
+                    onClick={
+                      !GOOGLE_CLIENT_ID || !googleReady
+                        ? handleGoogleFallbackClick
+                        : undefined
+                    }
+                    className="w-full bg-surface-container-highest/90 hover:bg-surface-bright border border-outline-variant/25 text-on-surface font-label-lg text-label-lg py-3 px-4 rounded-xl transition-all duration-200 flex items-center justify-center gap-3 active:scale-[0.98] shadow-[0_6px_18px_rgba(0,0,0,0.28)] cursor-pointer disabled:opacity-60"
+                  >
+                    <svg className="w-5 h-5 flex-shrink-0" viewBox="0 0 24 24">
+                      <path
+                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.8-2.4 3.65v3h3.86c2.26-2.09 3.685-5.17 3.685-9.09z"
+                        fill="#4285F4"
+                      />
+                      <path
+                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.37 24 12 24z"
+                        fill="#34A853"
+                      />
+                      <path
+                        d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.61H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.39l3.98-3.1z"
+                        fill="#FBBC05"
+                      />
+                      <path
+                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.7 0 3.26 2.7 1.29 6.61l3.98 3.1c.95-2.85 3.6-4.96 6.73-4.96z"
+                        fill="#EA4335"
+                      />
+                    </svg>
+                    <span>
+                      {googleSubmitting
+                        ? "جاري تسجيل الدخول عبر Google..."
+                        : mode === "register"
+                          ? "إنشاء حساب عبر Google"
+                          : "المتابعة باستخدام Google"}
+                    </span>
+                  </button>
+                  {GOOGLE_CLIENT_ID ? (
+                    <div
+                      ref={googleBtnRef}
+                      aria-hidden="true"
+                      className={`absolute inset-0 z-10 flex items-center justify-center overflow-hidden opacity-[0.01] ${
+                        googleReady ? "" : "pointer-events-none"
+                      }`}
+                    />
+                  ) : null}
+                </div>
+              </div>
 
               {/* Instant Delivery & Trust Guarantee Badges */}
               <div className="mt-space-lg pt-space-md flex items-center justify-around text-center">

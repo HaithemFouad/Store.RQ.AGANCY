@@ -1,14 +1,27 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PackagesTable } from "@/components/admin/store/PackagesTable";
+import {
+  getCachedProviderCatalogApi,
+  previewProviderProductImportApi,
+} from "@/lib/api/admin-providers";
 import { calculateProfitAndMargin } from "@/lib/mock/admin-store";
+import type {
+  ProviderExternalProduct,
+  ProviderImportPricingPreview,
+} from "@/lib/types/admin-provider";
 import type {
   ProductOpeningType,
   ProductPackage,
   ProductPricingType,
   ProductServer,
 } from "@/lib/types/admin-store";
+
+interface ProviderOption {
+  id: string;
+  name: string;
+}
 
 interface PricingEditorProps {
   openingType: ProductOpeningType;
@@ -17,6 +30,8 @@ interface PricingEditorProps {
   packages: ProductPackage[];
   servers: ProductServer[];
   activeServerId?: string;
+  usdToEgpRate?: number | null;
+  providers?: ProviderOption[];
   onActiveServerChange?: (serverId: string) => void;
   onPricingTypeChange: (nextType: ProductPricingType) => void;
   onSinglePriceChange: (next: { sellPrice: number; costPrice: number }) => void;
@@ -31,6 +46,8 @@ export function PricingEditor({
   packages,
   servers,
   activeServerId,
+  usdToEgpRate,
+  providers = [],
   onActiveServerChange,
   onPricingTypeChange,
   onSinglePriceChange,
@@ -38,10 +55,103 @@ export function PricingEditor({
   onServersChange,
 }: PricingEditorProps) {
   const [switchedNotice, setSwitchedNotice] = useState(false);
+  const [providerAssignMode, setProviderAssignMode] = useState<
+    "per_server" | "unified"
+  >("per_server");
+  const [unifiedProviderId, setUnifiedProviderId] = useState<string>("");
+  const [unifiedExternalId, setUnifiedExternalId] = useState<string>("");
+  const [catalogProducts, setCatalogProducts] = useState<
+    ProviderExternalProduct[]
+  >([]);
+  const [serverProfitPct, setServerProfitPct] = useState<string>("25");
+  const [serverCalcQty, setServerCalcQty] = useState<number>(1);
+  const [serverPreview, setServerPreview] =
+    useState<ProviderImportPricingPreview | null>(null);
+  const [serverPreviewLoading, setServerPreviewLoading] = useState(false);
+  const [serverPreviewError, setServerPreviewError] = useState<string | null>(
+    null
+  );
 
   const isServerFirst = openingType === "server_first";
   const currentServer =
     servers.find((s) => s.id === activeServerId) ?? servers[0];
+
+  const activeProviderIdForCard =
+    providerAssignMode === "unified"
+      ? unifiedProviderId
+      : (currentServer?.providerId ?? "");
+  const activeExternalIdForCard =
+    providerAssignMode === "unified"
+      ? unifiedExternalId
+      : (currentServer?.externalProductId ?? "");
+
+  useEffect(() => {
+    if (!isServerFirst || !activeProviderIdForCard) {
+      return;
+    }
+    let active = true;
+    getCachedProviderCatalogApi(activeProviderIdForCard)
+      .then((res) => {
+        if (active) setCatalogProducts(res.products ?? []);
+      })
+      .catch(() => {
+        if (active) setCatalogProducts([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isServerFirst, activeProviderIdForCard]);
+
+  useEffect(() => {
+    const pct = Number(serverProfitPct);
+    if (
+      !isServerFirst ||
+      !activeProviderIdForCard ||
+      !activeExternalIdForCard ||
+      !serverProfitPct.trim() ||
+      !Number.isFinite(pct) ||
+      pct < 0
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      setServerPreviewLoading(true);
+      setServerPreviewError(null);
+      previewProviderProductImportApi(activeProviderIdForCard, {
+        externalProductId: activeExternalIdForCard,
+        costRatePerUsd: usdToEgpRate ? String(usdToEgpRate) : undefined,
+        profitMode: "MARKUP",
+        profitPct: pct,
+        quantity: serverCalcQty,
+      })
+        .then((res) => {
+          if (!cancelled) setServerPreview(res);
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setServerPreview(null);
+            setServerPreviewError(
+              err instanceof Error ? err.message : "تعذر حساب معاينة التسعير."
+            );
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setServerPreviewLoading(false);
+        });
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    isServerFirst,
+    activeProviderIdForCard,
+    activeExternalIdForCard,
+    serverProfitPct,
+    serverCalcQty,
+    usdToEgpRate,
+  ]);
 
   const handleSwitchPricingType = (nextType: ProductPricingType) => {
     if (nextType === pricingType) return;
@@ -253,8 +363,281 @@ export function PricingEditor({
                 </div>
               </div>
 
+              {/* Unify vs Per-Server Provider Selection */}
+              {currentServer.deliveryType === "auto" && providers.length > 0 && (
+                <div className="p-4 rounded-xl bg-surface-container border border-primary-container/30 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-label-md font-bold text-on-surface flex items-center gap-1.5">
+                      <span className="material-symbols-outlined text-[18px] text-primary-container">
+                        hub
+                      </span>
+                      ربط مزود الخدمة وتسعير السيرفر
+                    </span>
+                    <div className="flex items-center gap-1.5 bg-surface-container-low p-1 rounded-xl border border-surface-container-highest">
+                      <button
+                        type="button"
+                        onClick={() => setProviderAssignMode("per_server")}
+                        className={`px-3 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                          providerAssignMode === "per_server"
+                            ? "bg-primary-container text-on-primary"
+                            : "text-secondary hover:text-on-surface"
+                        }`}
+                      >
+                        مزود مستقل لكل سيرفر
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setProviderAssignMode("unified")}
+                        className={`px-3 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                          providerAssignMode === "unified"
+                            ? "bg-primary-container text-on-primary"
+                            : "text-secondary hover:text-on-surface"
+                        }`}
+                      >
+                        توحيد المزود لجميع السيرفرات
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                    <div>
+                      <label className="block text-[11px] font-bold text-secondary mb-1">
+                        {providerAssignMode === "unified"
+                          ? "المزود الموحد لجميع السيرفرات"
+                          : `مزود السيرفر (${currentServer.name})`}
+                      </label>
+                      <select
+                        value={activeProviderIdForCard}
+                        onChange={(e) => {
+                          const nextProvId = e.target.value;
+                          if (providerAssignMode === "unified") {
+                            setUnifiedProviderId(nextProvId);
+                            setUnifiedExternalId("");
+                            onServersChange(
+                              servers.map((s) => ({
+                                ...s,
+                                providerId: nextProvId || undefined,
+                                externalProductId: undefined,
+                              }))
+                            );
+                          } else {
+                            handleUpdateServer(currentServer.id, {
+                              providerId: nextProvId || undefined,
+                              externalProductId: undefined,
+                            });
+                          }
+                        }}
+                        className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-on-surface border border-surface-container-highest text-body-sm"
+                      >
+                        <option value="">— اختر مزود الخدمة —</option>
+                        {providers.map((pr) => (
+                          <option key={pr.id} value={pr.id}>
+                            {pr.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-secondary mb-1">
+                        المنتج من كتالوج المزود
+                      </label>
+                      <select
+                        value={activeExternalIdForCard}
+                        disabled={!activeProviderIdForCard}
+                        onChange={(e) => {
+                          const nextExtId = e.target.value;
+                          const matched = catalogProducts.find(
+                            (p) => p.externalId === nextExtId
+                          );
+                          if (
+                            matched?.minQuantity &&
+                            matched.minQuantity >= 1
+                          ) {
+                            setServerCalcQty(matched.minQuantity);
+                          } else {
+                            setServerCalcQty(1);
+                          }
+                          if (providerAssignMode === "unified") {
+                            setUnifiedExternalId(nextExtId);
+                            onServersChange(
+                              servers.map((s) => ({
+                                ...s,
+                                providerId: unifiedProviderId || undefined,
+                                externalProductId: nextExtId || undefined,
+                              }))
+                            );
+                          } else {
+                            handleUpdateServer(currentServer.id, {
+                              externalProductId: nextExtId || undefined,
+                            });
+                          }
+                        }}
+                        className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-on-surface border border-surface-container-highest text-body-sm disabled:opacity-50"
+                      >
+                        <option value="">— اختر المنتج من المزود —</option>
+                        {catalogProducts.map((cp) => (
+                          <option key={cp.externalId} value={cp.externalId}>
+                            {cp.name} ({cp.externalId})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-secondary mb-1">
+                        الكمية المحسوبة
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        dir="ltr"
+                        value={serverCalcQty}
+                        onChange={(e) => {
+                          const val = parseInt(e.target.value, 10);
+                          setServerCalcQty(
+                            Number.isInteger(val) && val >= 1 ? val : 1
+                          );
+                        }}
+                        className="w-full h-10 px-3 rounded-xl bg-surface-container-low text-on-surface border border-surface-container-highest font-mono text-body-sm"
+                      />
+                    </div>
+                  </div>
+
+                  {/* 4-Column Provider Pricing Card */}
+                  {activeProviderIdForCard && activeExternalIdForCard && (
+                    <div className="space-y-3 pt-2 border-t border-surface-container-highest/50">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <div className="p-3.5 rounded-xl bg-surface-container-low border border-surface-container-highest/70 space-y-1">
+                          <span className="block text-[11px] font-bold text-secondary">
+                            سعر المزود (لـ{" "}
+                            {serverCalcQty.toLocaleString("en-US")} وحدة)
+                          </span>
+                          <p className="font-bold text-title-sm text-on-surface font-mono">
+                            <bdi dir="ltr">
+                              {serverPreview?.totalCostDisplay ??
+                                (serverPreviewLoading ? "..." : "—")}
+                            </bdi>
+                          </p>
+                          <p className="text-[10px] text-on-surface-variant">
+                            محسوب لكمية:{" "}
+                            {serverCalcQty.toLocaleString("en-US")}
+                          </p>
+                        </div>
+
+                        <div className="p-3.5 rounded-xl bg-surface-container-low border border-primary-container/40 space-y-1">
+                          <label className="block text-[11px] font-bold text-on-surface">
+                            نسبة الربح % (على التكلفة){" "}
+                            <span className="text-error">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            dir="ltr"
+                            value={serverProfitPct}
+                            onChange={(e) => setServerProfitPct(e.target.value)}
+                            className="w-full h-9 px-3 rounded-lg bg-surface-container text-on-surface border border-surface-container-highest font-mono text-body-sm focus:outline-none focus:border-primary-container"
+                          />
+                        </div>
+
+                        <div className="p-3.5 rounded-xl bg-surface-container-low border border-surface-container-highest/70 space-y-1">
+                          <span className="block text-[11px] font-bold text-secondary">
+                            الإجمالي بعد الربح
+                          </span>
+                          <p className="font-bold text-title-sm text-primary-container font-mono">
+                            <bdi dir="ltr">
+                              {serverPreviewLoading
+                                ? "..."
+                                : (serverPreview?.totalSellOriginalDisplay ??
+                                  "—")}
+                            </bdi>
+                          </p>
+                        </div>
+
+                        <div className="p-3.5 rounded-xl bg-surface-container-low border border-surface-container-highest/70 space-y-1">
+                          <span className="block text-[11px] font-bold text-secondary">
+                            بالجنيه (سعر البنك المركزي)
+                          </span>
+                          <p className="font-bold text-title-sm text-tertiary font-mono">
+                            {serverPreview?.totalSellEgp
+                              ? `${serverPreview.totalSellEgp} ج.م`
+                              : "—"}
+                          </p>
+                        </div>
+                      </div>
+
+                      {serverPreviewError && (
+                        <p className="text-xs font-bold text-error">
+                          {serverPreviewError}
+                        </p>
+                      )}
+
+                      {serverPreview && !serverPreviewError && (
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <p className="text-xs font-bold text-on-surface">
+                            الربح:{" "}
+                            <bdi dir="ltr" className="font-mono text-tertiary">
+                              {serverPreview.profitOriginalDisplay ??
+                                `${serverPreview.profitOriginalRaw} ${serverPreview.providerCurrency}`}
+                            </bdi>{" "}
+                            • الهامش الفعلي:{" "}
+                            <span className="font-mono text-primary-container">
+                              {serverPreview.effectiveMarginPct}%
+                            </span>
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const costUsd = Number(
+                                serverPreview.totalCostOriginalRaw || 0
+                              );
+                              const totalUsd = Number(
+                                serverPreview.totalSellOriginalRaw || 0
+                              );
+                              const sellEgp = Number(
+                                serverPreview.totalSellEgp || 0
+                              );
+                              const costEgp = Number(
+                                serverPreview.totalCostEgp || 0
+                              );
+                              const pct = Number(serverProfitPct) || 0;
+                              const nextPkg = {
+                                id: `pkg-${Date.now().toString(36)}`,
+                                name: serverPreview.name || currentServer.name,
+                                amount: `${serverCalcQty.toLocaleString("en-US")} وحدة`,
+                                providerCostUsd: costUsd,
+                                profitPct: pct,
+                                totalUsd,
+                                costPrice: costEgp,
+                                sellPrice: sellEgp,
+                                fulfillment: "auto" as const,
+                                providerId: activeProviderIdForCard,
+                                externalProductId: activeExternalIdForCard,
+                                isActive: true,
+                                order: (currentServer.packages?.length ?? 0) + 1,
+                              };
+                              handleUpdateServer(currentServer.id, {
+                                packages: [
+                                  ...(currentServer.packages || []),
+                                  nextPkg,
+                                ],
+                              });
+                            }}
+                            className="px-4 py-2 rounded-xl bg-primary-container text-on-primary font-bold text-label-md hover:brightness-105 cursor-pointer"
+                          >
+                            + تطبيق وإضافة الباقة لهذا السيرفر
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <PackagesTable
                 packages={currentServer.packages}
+                usdToEgpRate={usdToEgpRate}
+                providers={providers}
                 onChange={(nextPkgs) =>
                   handleUpdateServer(currentServer.id, { packages: nextPkgs })
                 }
@@ -268,7 +651,7 @@ export function PricingEditor({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-label-md font-bold text-on-surface mb-1.5">
-                سعر البيع للعميل (ج.م) <span className="text-error">*</span>
+                سعر البيع للعميل ($) <span className="text-error">*</span>
               </label>
               <input
                 type="number"
@@ -286,7 +669,7 @@ export function PricingEditor({
             </div>
             <div>
               <label className="block text-label-md font-bold text-on-surface mb-1.5">
-                سعر التكلفة (ج.م) <span className="text-error">*</span>
+                سعر التكلفة ($) <span className="text-error">*</span>
               </label>
               <input
                 type="number"
@@ -314,7 +697,19 @@ export function PricingEditor({
                   singleProfit >= 0 ? "text-tertiary" : "text-error"
                 }`}
               >
-                {singleProfit} ج.م
+                <bdi dir="ltr">
+                  {Number(
+                    (singlePrice.sellPrice - singlePrice.costPrice).toFixed(
+                      Math.abs(singlePrice.sellPrice - singlePrice.costPrice) >
+                        0 &&
+                        Math.abs(singlePrice.sellPrice - singlePrice.costPrice) <
+                          1
+                        ? 6
+                        : 2
+                    )
+                  )}{" "}
+                  $
+                </bdi>
               </p>
             </div>
             <div className="text-left">
@@ -331,7 +726,12 @@ export function PricingEditor({
         </div>
       ) : (
         /* Multi-Package Editor */
-        <PackagesTable packages={packages} onChange={onPackagesChange} />
+        <PackagesTable
+          packages={packages}
+          usdToEgpRate={usdToEgpRate}
+          providers={providers}
+          onChange={onPackagesChange}
+        />
       )}
     </div>
   );

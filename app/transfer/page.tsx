@@ -7,6 +7,7 @@ import { UserPageLayout } from "@/components/layout/UserPageLayout";
 import { USER_ROUTES } from "@/data/user-data";
 import {
   getCustomerMeApi,
+  resolveCustomerAssetUrl,
   type CustomerProfile,
 } from "@/lib/api/customer-auth";
 import {
@@ -44,6 +45,7 @@ function mapCustomerToUser(customer: CustomerProfile): DemoUser {
     identityVerification: customer.kycVerified ? "Verified" : "Not verified",
     identityVerificationLabel: customer.kycVerified ? "موثّق" : "غير موثّق",
     apiEnabled: customer.apiEnabled,
+    avatarUrl: resolveCustomerAssetUrl(customer.avatarUrl),
   };
 }
 

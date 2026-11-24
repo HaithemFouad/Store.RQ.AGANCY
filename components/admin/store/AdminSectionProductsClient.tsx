@@ -12,6 +12,10 @@ import {
   SectionStatusBadge,
 } from "@/components/admin/store/StoreBadges";
 import { SafeImage } from "@/components/store/SafeImage";
+import {
+  formatAdminSinglePriceUsd,
+  resolveAdminUsdToEgpRate,
+} from "@/lib/utils/admin-pricing";
 import { fetchAdminCategoryByIdApi } from "@/lib/api/admin-categories";
 import {
   bulkUpdateAdminProductsApi,
@@ -60,16 +64,19 @@ export function AdminSectionProductsClient({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [targetProduct, setTargetProduct] = useState<StoreProduct | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [usdToEgpRate, setUsdToEgpRate] = useState<number | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [sec, prods] = await Promise.all([
+      const [sec, prods, rate] = await Promise.all([
         fetchAdminCategoryByIdApi(sectionId),
         fetchAdminSectionProductsApi(sectionId),
+        resolveAdminUsdToEgpRate(),
       ]);
       setSection(sec);
       setProducts(prods);
+      setUsdToEgpRate(rate);
     } finally {
       setLoading(false);
     }
@@ -80,11 +87,13 @@ export function AdminSectionProductsClient({
     Promise.all([
       fetchAdminCategoryByIdApi(sectionId),
       fetchAdminSectionProductsApi(sectionId),
+      resolveAdminUsdToEgpRate(),
     ])
-      .then(([sec, prods]) => {
+      .then(([sec, prods, rate]) => {
         if (active) {
           setSection(sec);
           setProducts(prods);
+          setUsdToEgpRate(rate);
         }
       })
       .finally(() => {
@@ -485,7 +494,7 @@ export function AdminSectionProductsClient({
                     ? `${product.servers?.length ?? 0} سيرفرات`
                     : product.pricingType === "packages"
                       ? `${product.packages?.length ?? 0} باقات`
-                      : `${product.singlePrice?.sellPrice ?? 0} ج.م`;
+                      : formatAdminSinglePriceUsd(product, usdToEgpRate);
                 return (
                   <tr
                     key={product.id}

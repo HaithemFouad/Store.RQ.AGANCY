@@ -1,3 +1,4 @@
+import { Transform } from 'class-transformer';
 import {
   IsBoolean,
   IsEmail,
@@ -9,17 +10,19 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
+import { SafePhone, SafeText } from '../../../common/validation/safe-text.decorator';
 
 export class StartCustomerRegistrationDto {
-  @IsString({ message: 'الاسم الأول يجب أن يكون نصاً.' })
+  @SafeText({ maxLength: 80 })
   @IsNotEmpty({ message: 'الاسم الأول مطلوب.' })
   firstName!: string;
 
-  @IsString({ message: 'اسم العائلة يجب أن يكون نصاً.' })
+  @SafeText({ maxLength: 80 })
   @IsNotEmpty({ message: 'اسم العائلة مطلوب.' })
   lastName!: string;
 
   @IsEmail({}, { message: 'يرجى إدخال بريد إلكتروني صحيح.' })
+  @MaxLength(254, { message: 'البريد الإلكتروني طويل جداً.' })
   email!: string;
 
   @IsString({ message: 'اسم المستخدم مطلوب.' })
@@ -30,16 +33,15 @@ export class StartCustomerRegistrationDto {
 
   @IsString({ message: 'كلمة المرور مطلوبة.' })
   @MinLength(8, { message: 'كلمة المرور يجب أن تتكون من 8 أحرف على الأقل.' })
+  @MaxLength(128, { message: 'كلمة المرور طويلة جداً.' })
   password!: string;
 
   @IsOptional()
-  @IsString()
+  @SafeText({ maxLength: 80 })
   countryName?: string;
 
   @IsString({ message: 'رقم الهاتف مطلوب.' })
-  @Matches(/^\+?[0-9]{7,18}$/, {
-    message: 'يرجى إدخال رقم هاتف صحيح.',
-  })
+  @SafePhone()
   phone!: string;
 
   @IsOptional()
@@ -51,7 +53,10 @@ export class StartCustomerRegistrationDto {
   currency?: string;
 
   @IsOptional()
-  @IsString()
+  @Transform(({ value }) =>
+    typeof value === 'string' && value.trim() === '' ? undefined : value,
+  )
+  @SafeText({ allow: '-_', maxLength: 40 })
   referralCode?: string;
 }
 
@@ -74,12 +79,13 @@ export class VerifyRegistrationOtpDto {
 }
 
 export class CustomerLoginDto {
-  @IsString({ message: 'البريد الإلكتروني أو اسم المستخدم مطلوب.' })
+  @SafeText({ allow: '@._+-', maxLength: 254 })
   @IsNotEmpty({ message: 'البريد الإلكتروني أو اسم المستخدم مطلوب.' })
   identifier!: string;
 
   @IsString({ message: 'كلمة المرور مطلوبة.' })
   @MinLength(6, { message: 'كلمة المرور يجب أن لا تقل عن 6 أحرف.' })
+  @MaxLength(128, { message: 'كلمة المرور طويلة جداً.' })
   password!: string;
 
   @IsOptional()
@@ -87,18 +93,28 @@ export class CustomerLoginDto {
   rememberMe?: boolean;
 }
 
+export class GoogleCustomerLoginDto {
+  @IsString({ message: 'رمز التحقق من Google مطلوب.' })
+  @MinLength(20, { message: 'رمز التحقق من Google غير صالح.' })
+  @MaxLength(4096, { message: 'رمز التحقق من Google طويل جداً.' })
+  credential!: string;
+
+  @IsOptional()
+  @IsBoolean()
+  rememberMe?: boolean;
+}
+
 export class UpdateCustomerProfileDto {
-  @IsString({ message: 'الاسم الأول يجب أن يكون نصاً.' })
+  @SafeText({ maxLength: 80 })
   @IsNotEmpty({ message: 'الاسم الأول مطلوب.' })
-  @MaxLength(60, { message: 'الاسم الأول طويل جداً.' })
   firstName!: string;
 
-  @IsString({ message: 'الاسم الأخير يجب أن يكون نصاً.' })
+  @SafeText({ maxLength: 80 })
   @IsNotEmpty({ message: 'الاسم الأخير مطلوب.' })
-  @MaxLength(60, { message: 'الاسم الأخير طويل جداً.' })
   lastName!: string;
 
   @IsEmail({}, { message: 'يرجى إدخال بريد إلكتروني صحيح.' })
+  @MaxLength(254, { message: 'البريد الإلكتروني طويل جداً.' })
   email!: string;
 
   @IsString({ message: 'اسم المستخدم مطلوب.' })
@@ -108,8 +124,31 @@ export class UpdateCustomerProfileDto {
   username!: string;
 
   @IsString({ message: 'رقم الهاتف مطلوب.' })
-  @Matches(/^\+?[0-9\s-]{7,20}$/, {
-    message: 'يرجى إدخال رقم هاتف صحيح.',
-  })
+  @SafePhone()
   phone!: string;
+}
+
+export class CompleteCustomerProfileDto {
+  @SafeText({ maxLength: 80 })
+  @IsNotEmpty({ message: 'الدولة مطلوبة.' })
+  countryName!: string;
+
+  @IsString({ message: 'رقم الهاتف مطلوب.' })
+  @SafePhone()
+  phone!: string;
+
+  @IsOptional()
+  @IsString()
+  @IsIn(['EGP'], {
+    message:
+      'عملة الحساب الأساسية المدعومة حالياً هي الجنيه المصري (EGP) فقط.',
+  })
+  currency?: string;
+
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' && value.trim() === '' ? undefined : value,
+  )
+  @SafeText({ allow: '-_', maxLength: 40 })
+  referralCode?: string;
 }

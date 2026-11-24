@@ -71,9 +71,15 @@ export interface ProductPackage {
   name: string;
   amount: string;
   bonus?: string;
+  providerCostUsd?: number;
+  profitPct?: number;
+  totalUsd?: number;
   sellPrice: number;
   costPrice: number;
   fulfillment: "auto" | "manual";
+  providerId?: string;
+  externalProductId?: string;
+  providerName?: string;
   isActive: boolean;
   order: number;
 }
@@ -82,6 +88,8 @@ export interface ProductServer {
   id: string;
   name: string;
   deliveryType: "auto" | "manual";
+  providerId?: string;
+  externalProductId?: string;
   packages: ProductPackage[];
 }
 

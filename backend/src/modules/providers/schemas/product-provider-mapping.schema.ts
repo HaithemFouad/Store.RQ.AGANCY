@@ -58,6 +58,19 @@ export class ProductProviderMapping {
   @Prop({ type: String, default: null, trim: true })
   exchangeRateUsed!: string | null;
 
+  @Prop({ type: String, default: null, trim: true })
+  rateSnapshot!: string | null;
+
+  @Prop({
+    type: String,
+    enum: ['MARKUP', 'MARGIN', 'FIXED_USD'],
+    default: 'MARKUP',
+  })
+  profitMode!: 'MARKUP' | 'MARGIN' | 'FIXED_USD';
+
+  @Prop({ type: Number, default: null })
+  minProfitEgp!: number | null;
+
   @Prop({ type: Number, default: 0, min: 0 })
   profitMarginPct!: number;
 

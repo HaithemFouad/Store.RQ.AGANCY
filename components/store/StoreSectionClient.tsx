@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { AppFooter, InPageFooterNote } from "@/components/layout/AppFooter";
 import { AppHeader } from "@/components/layout/AppHeader";
@@ -266,6 +267,7 @@ export function StoreSectionClient({
   const [guestMobileOpen, setGuestMobileOpen] = useState(false);
   const [guestDesktopOpen, setGuestDesktopOpen] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
+  const router = useRouter();
   const [activeProduct, setActiveProduct] = useState<PublicStoreProduct | null>(
     null
   );
@@ -495,7 +497,18 @@ export function StoreSectionClient({
                 product={product}
                 index={index}
                 sectionIsActive={Boolean(activeSection?.isActive)}
-                onSelect={setActiveProduct}
+                onSelect={(prod) => {
+                  if (prod.openingType === "server_first") {
+                    const sectionSlug = encodeURIComponent(
+                      initialSection.slug || initialSection.id
+                    );
+                    router.push(
+                      `/store/${sectionSlug}/${encodeURIComponent(prod.id)}`
+                    );
+                    return;
+                  }
+                  setActiveProduct(prod);
+                }}
               />
             ))}
           </div>

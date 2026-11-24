@@ -227,6 +227,7 @@ export interface AttentionOrderRow {
 
 export interface PendingDepositRow {
   depositId: string;
+  depositNumber?: string | null;
   customerName: string;
   methodSubtitle: string;
   methodName: string;

@@ -686,8 +686,11 @@ export default function AdminOverviewPage() {
                               <span
                                 dir="ltr"
                                 className="font-mono font-bold text-primary-container"
+                                title={dep.depositId}
                               >
-                                {dep.depositId}
+                                {dep.depositNumber
+                                  ? `#${dep.depositNumber}`
+                                  : dep.depositId}
                               </span>
                               <span className="font-bold text-on-surface">
                                 {dep.customerName}
@@ -1162,8 +1165,11 @@ export default function AdminOverviewPage() {
                   <span
                     dir="ltr"
                     className="font-mono font-bold text-primary-container"
+                    title={receiptModalDeposit.depositId}
                   >
-                    {receiptModalDeposit.depositId}
+                    {receiptModalDeposit.depositNumber
+                      ? `#${receiptModalDeposit.depositNumber}`
+                      : receiptModalDeposit.depositId}
                   </span>
                 </div>
                 <div className="flex justify-between text-secondary">

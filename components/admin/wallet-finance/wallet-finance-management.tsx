@@ -11,11 +11,14 @@ import {
 import { useAdminShell } from "@/components/admin/AdminShellProvider";
 import { AdminPageSkeleton } from "@/components/admin/AdminStateFeedback";
 import { SafeImage } from "@/components/store/SafeImage";
+import { SafeTextInput } from "@/components/ui/SafeTextInput";
+import { adminFetch } from "@/lib/api/admin-client";
 import {
   AdminDepositsApiError,
   approveAdminDepositApi,
   escalateAdminDepositApi,
   fetchAdminDepositsApi,
+  recheckAdminDepositOcrApi,
   rejectAdminDepositApi,
   requestNewReceiptDepositApi,
 } from "@/lib/api/admin-deposits";
@@ -818,10 +821,14 @@ function DepositsDashboard({
       const key = groups.has(cat) ? cat : "BankTransfer";
       const entry = groups.get(key)!;
       entry.count += 1;
-      if (d.status === "pending" || d.status === "escalated") {
+      if (
+        d.status === "pending" ||
+        d.status === "under_review" ||
+        d.status === "escalated"
+      ) {
         entry.pendingCount += 1;
       }
-      if (d.status === "approved") {
+      if (d.status === "approved" || d.status === "confirmed") {
         entry.totalApprovedEgp += d.amount;
       }
     }
@@ -863,8 +870,11 @@ function DepositsDashboard({
       }
 
       if (q) {
-        const hay = `${d.id} ${d.customerName} ${d.customerId} ${d.reference} ${d.paymentMethod} ${d.senderAccount || ""} ${d.recipientAccount || ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        const qNoHash = q.replace(/^#/, "");
+        const hay = `${d.depositNumber || ""} ${d.id} ${d.customerName} ${d.customerCode || ""} ${d.customerId} ${d.reference} ${d.paymentMethod} ${d.senderAccount || ""} ${d.recipientAccount || ""}`.toLowerCase();
+        if (!hay.includes(q) && (!qNoHash || !hay.includes(qNoHash))) {
+          return false;
+        }
       }
 
       return true;
@@ -901,12 +911,73 @@ function DepositsDashboard({
     [allDeposits, selectedId]
   );
 
-  const selectedReport = useMemo(
-    () => parseReceiptSummary(selected?.verificationSummary),
-    [selected?.verificationSummary]
-  );
+  const selectedReport = useMemo(() => {
+    const parsed = parseReceiptSummary(selected?.verificationSummary);
+    if (parsed) return parsed;
+    if (selected?.ocrText && selected.ocrText.trim().length > 0) {
+      return runClientReceiptVerification({
+        bytes: new Uint8Array([0]),
+        mimeType: "image/png",
+        extension: ".png",
+        width: 720,
+        height: 1120,
+        ocrText: selected.ocrText,
+        context: {
+          depositId: selected.id,
+          expectedAmount: selected.paymentAmount ?? selected.amount,
+          expectedCurrency: selected.paymentCurrency ?? selected.currency,
+          expectedReference:
+            selected.reference && selected.reference !== "—"
+              ? selected.reference
+              : undefined,
+          expectedSenderAccount: selected.senderAccount,
+          paymentMethod: selected.paymentMethod,
+        },
+      });
+    }
+    return null;
+  }, [selected]);
 
   const unifiedReport = selectedReport?.unifiedReport;
+  const [selectedReceiptBlobUrl, setSelectedReceiptBlobUrl] = useState<
+    string | null
+  >(null);
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+    if (
+      !selected?.proof ||
+      selected.proof.startsWith("data:") ||
+      !selected.proof.includes("/admin/deposits/")
+    ) {
+      setSelectedReceiptBlobUrl(null);
+      return;
+    }
+
+    const loadAdminReceipt = async () => {
+      try {
+        const res = await adminFetch(
+          `/admin/deposits/${encodeURIComponent(selected.id)}/receipt`,
+          { method: "GET" }
+        );
+        if (!res.ok) return;
+        const blob = await res.blob();
+        objectUrl = URL.createObjectURL(blob);
+        if (active) setSelectedReceiptBlobUrl(objectUrl);
+      } catch {
+        // ignore
+      }
+    };
+
+    void loadAdminReceipt();
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [selected?.id, selected?.proof]);
+
+  const resolvedProofSrc = selectedReceiptBlobUrl || selected?.proof;
 
   const openDepositReview = (d: DepositRequest) => {
     setSelectedId(d.id);
@@ -925,17 +996,43 @@ function DepositsDashboard({
     if (!d.proof || recheckingId === d.id) return;
     setRecheckingId(d.id);
     try {
+      let latestDeposit = d;
+      if (!d.proof.startsWith("data:")) {
+        latestDeposit = await recheckAdminDepositOcrApi(d.id);
+      }
+
+      const proofUrl = latestDeposit.proof || d.proof;
+      let bytes: Uint8Array;
+      let mimeType = "image/png";
+      let extension = ".png";
+
+      if (proofUrl.startsWith("data:")) {
+        const parsed = dataUrlToBytes(proofUrl);
+        bytes = parsed.bytes;
+        mimeType = parsed.mimeType;
+        extension = parsed.extension;
+      } else {
+        const imgRes = await fetch(proofUrl);
+        if (!imgRes.ok) {
+          throw new Error("تعذر تحميل ملف الإيصال للفحص.");
+        }
+        const buf = await imgRes.arrayBuffer();
+        bytes = new Uint8Array(buf);
+        mimeType = imgRes.headers.get("content-type") || "image/png";
+        extension = proofUrl.toLowerCase().endsWith(".pdf") ? ".pdf" : ".png";
+      }
+
       const historicalRecords = getHistoricalReceiptRecords();
-      const parsed = dataUrlToBytes(d.proof);
       const existingReport = parseReceiptSummary(d.verificationSummary);
 
       const verification = runClientReceiptVerification({
-        bytes: parsed.bytes,
-        mimeType: parsed.mimeType,
-        extension: parsed.extension,
+        bytes,
+        mimeType,
+        extension,
         width: existingReport?.width || 720,
         height: existingReport?.height || 1120,
-        ocrText: existingReport?.ocrText,
+        ocrText:
+          latestDeposit.ocrText ?? existingReport?.ocrText ?? undefined,
         historicalRecords,
         context: {
           depositId: d.id,
@@ -951,11 +1048,23 @@ function DepositsDashboard({
         },
       });
 
+      const summaryJson = JSON.stringify(verification);
+      setAllDeposits((prev) =>
+        prev.map((item) =>
+          item.id === d.id
+            ? {
+                ...item,
+                ...latestDeposit,
+                verificationSummary: summaryJson,
+              }
+            : item
+        )
+      );
       updateDepositVerificationReport(d.id, verification);
       redraw();
       notify(
         "success",
-        `اكتمل الفحص الجنائي للصورة بنجاح (${verification.unifiedReport?.scan_id || "SCAN"})`
+        `اكتمل فحص OCR والفحص الجنائي بنجاح (${verification.unifiedReport?.scan_id || "SCAN"})`
       );
     } catch {
       notify("error", "تعذر إعادة فحص الإيصال");
@@ -1091,7 +1200,7 @@ function DepositsDashboard({
   const totalApprovedAmountEgp = useMemo(
     () =>
       allDeposits
-        .filter((d) => d.status === "approved")
+        .filter((d) => d.status === "approved" || d.status === "confirmed")
         .reduce((sum, d) => sum + d.amount, 0),
     [allDeposits]
   );
@@ -1179,7 +1288,10 @@ function DepositsDashboard({
           label="بانتظار المراجعة اليدوية"
           value={
             allDeposits.filter(
-              (d) => d.status === "pending" || d.status === "escalated"
+              (d) =>
+                d.status === "pending" ||
+                d.status === "under_review" ||
+                d.status === "escalated"
             ).length
           }
           subtext="تتطلب قرار مسؤول المالية"
@@ -1188,7 +1300,11 @@ function DepositsDashboard({
         />
         <KpiCard
           label="الإيداعات المعتمدة"
-          value={allDeposits.filter((d) => d.status === "approved").length}
+          value={
+            allDeposits.filter(
+              (d) => d.status === "approved" || d.status === "confirmed"
+            ).length
+          }
           subtext="تم قيدها في محافظ العملاء"
           icon="task_alt"
           tone="mint"
@@ -1220,14 +1336,16 @@ function DepositsDashboard({
           <span className="material-symbols-outlined absolute right-3 top-1/2 -translate-y-1/2 text-primary-container text-[19px]">
             search
           </span>
-          <input
+          <SafeTextInput
             type="text"
             value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
+            onValueChange={(val) => {
+              setQuery(val);
               setCurrentPage(1);
             }}
-            placeholder="ابحث برقم الإيداع، اسم العميل، معرف العميل، UID، Order ID، رقم المرجع..."
+            allow="#@.-_"
+            maxLength={60}
+            placeholder="ابحث برقم الإيداع (6 أرقام)، اسم العميل، كود العميل، UID، رقم المرجع..."
             className="w-full h-10 pr-10 pl-3 rounded-xl bg-surface-container text-xs text-on-surface placeholder:text-on-surface-variant focus:outline-none focus:ring-1 focus:ring-primary-container"
           />
         </div>
@@ -1244,6 +1362,10 @@ function DepositsDashboard({
           >
             <option value="all">كل حالات الإيداع</option>
             <option value="pending">بانتظار المراجعة</option>
+            <option value="under_review">قيد المراجعة</option>
+            <option value="confirmed">مؤكد</option>
+            <option value="expired">منتهي المهلة</option>
+            <option value="cancelled">ملغي</option>
             <option value="escalated">مراجعة إضافية متقدمة</option>
             <option value="needs_new_receipt">مطلوب إيصال جديد</option>
             <option value="approved">معتمد</option>
@@ -1341,16 +1463,57 @@ function DepositsDashboard({
                 return (
                   <tr
                     key={d.id}
-                    className="border-b border-surface-container-highest/25 hover:bg-surface-container/50 transition-colors"
+                    className={`border-b border-surface-container-highest/25 hover:bg-surface-container/50 transition-colors ${
+                      d.status === "under_review" || d.status === "pending"
+                        ? "bg-primary-container/[0.04]"
+                        : ""
+                    }`}
                   >
                     <td className="px-4 py-4">
-                      <button
-                        type="button"
-                        onClick={() => openDepositReview(d)}
-                        className="font-mono font-black text-primary-container hover:underline cursor-pointer"
-                      >
-                        {d.id}
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        {(d.status === "under_review" ||
+                          d.status === "pending") && (
+                          <span
+                            title="طلب جديد يحتاج مراجعة"
+                            className="w-2 h-2 rounded-full bg-primary-container animate-pulse shrink-0"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openDepositReview(d)}
+                          title={d.depositNumber ? `معرف داخلي: ${d.id}` : "غير مرقّم"}
+                          className={`font-mono cursor-pointer hover:underline ${
+                            d.depositNumber
+                              ? "font-black text-primary-container text-sm"
+                              : "font-medium text-[11px] text-on-surface-variant/80"
+                          }`}
+                        >
+                          {d.depositNumber ? `#${d.depositNumber}` : d.id}
+                        </button>
+                        {d.depositNumber ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void navigator.clipboard?.writeText(d.depositNumber!);
+                            }}
+                            title="نسخ رقم الإيداع"
+                            aria-label="نسخ رقم الإيداع"
+                            className="p-0.5 rounded text-on-surface-variant/70 hover:text-primary-container hover:bg-surface-container-high transition-colors cursor-pointer"
+                          >
+                            <span className="material-symbols-outlined text-[14px]">
+                              content_copy
+                            </span>
+                          </button>
+                        ) : (
+                          <span
+                            title="إيداع قديم بدون رقم قصير"
+                            className="px-1.5 py-0.5 rounded bg-surface-container-high text-[9px] text-on-surface-variant/80"
+                          >
+                            غير مرقّم
+                          </span>
+                        )}
+                      </div>
                       <div className="mt-1 flex items-center gap-1.5 text-[10px] text-on-surface-variant">
                         <span
                           className={`w-1.5 h-1.5 rounded-full ${procState.dotClass}`}
@@ -1365,8 +1528,11 @@ function DepositsDashboard({
                       <strong className="block text-on-surface font-bold">
                         {d.customerName}
                       </strong>
-                      <span className="text-[11px] font-mono text-on-surface-variant">
-                        {d.customerId}
+                      <span
+                        title={`المعرف الداخلي للعميل: ${d.customerId}`}
+                        className="text-[11px] font-mono text-on-surface-variant inline-block max-w-[160px] truncate align-bottom"
+                      >
+                        {d.customerCode || d.customerId}
                       </span>
                     </td>
 
@@ -1551,14 +1717,31 @@ function DepositsDashboard({
             >
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <span className="font-mono text-xs font-black text-primary-container">
-                    {d.id}
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      title={d.depositNumber ? d.id : "غير مرقّم"}
+                      className={`font-mono ${
+                        d.depositNumber
+                          ? "text-xs font-black text-primary-container"
+                          : "text-[11px] text-on-surface-variant/80"
+                      }`}
+                    >
+                      {d.depositNumber ? `#${d.depositNumber}` : d.id}
+                    </span>
+                    {!d.depositNumber && (
+                      <span className="px-1.5 py-0.5 rounded bg-surface-container-high text-[9px] text-on-surface-variant/80">
+                        غير مرقّم
+                      </span>
+                    )}
+                  </div>
                   <h3 className="font-bold text-sm text-on-surface">
                     {d.customerName}
                   </h3>
-                  <span className="text-[11px] text-on-surface-variant">
-                    {d.customerId} · {d.paymentMethod}
+                  <span
+                    title={`المعرف الداخلي للعميل: ${d.customerId}`}
+                    className="text-[11px] text-on-surface-variant"
+                  >
+                    {d.customerCode || d.customerId} · {d.paymentMethod}
                   </span>
                 </div>
                 <StatusBadge status={d.status}>
@@ -1605,9 +1788,19 @@ function DepositsDashboard({
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-surface-container-highest/50 pb-4">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-xs px-2.5 py-0.5 rounded-md bg-primary-container/15 text-primary-container font-bold">
-                    {selected.id}
+                  <span
+                    title={`المعرف الداخلي: ${selected.id}`}
+                    className="font-mono text-xs px-2.5 py-0.5 rounded-md bg-primary-container/15 text-primary-container font-bold"
+                  >
+                    {selected.depositNumber
+                      ? `#${selected.depositNumber}`
+                      : selected.id}
                   </span>
+                  {!selected.depositNumber && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-md bg-surface-container-high text-on-surface-variant">
+                      غير مرقّم
+                    </span>
+                  )}
                   <StatusBadge status={selected.status}>
                     {labels.deposit[selected.status] || selected.status}
                   </StatusBadge>
@@ -2157,7 +2350,7 @@ function DepositsDashboard({
                                 .ela_heatmap_svg_data_url
                                 ? unifiedReport.forensics.compression
                                     .ela_heatmap_svg_data_url
-                                : selected.proof
+                                : resolvedProofSrc
                             }
                             alt={`إثبات التحويل ${selected.id}`}
                             width={800}

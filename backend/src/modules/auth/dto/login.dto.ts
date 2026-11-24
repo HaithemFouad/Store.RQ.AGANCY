@@ -15,7 +15,7 @@ export class AdminLoginDto {
     typeof value === 'string' ? value.trim().toLowerCase() : value,
   )
   @IsEmail({}, { message: 'يرجى إدخال بريد إلكتروني صحيح.' })
-  @MaxLength(180)
+  @MaxLength(254)
   email!: string;
 
   @ApiProperty({ minLength: 8, maxLength: 128 })

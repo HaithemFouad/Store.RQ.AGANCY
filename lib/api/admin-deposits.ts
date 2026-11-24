@@ -29,13 +29,39 @@ async function adminDepositsRequest<T>(
   return (await response.json()) as T;
 }
 
+function resolveReceiptAssetUrl(raw?: string | null): string | undefined {
+  const clean = raw?.trim();
+  if (!clean) return undefined;
+  if (
+    clean.startsWith("http://") ||
+    clean.startsWith("https://") ||
+    clean.startsWith("data:") ||
+    clean.startsWith("blob:")
+  ) {
+    return clean;
+  }
+  const apiOrigin = ADMIN_API_BASE_URL.replace(/\/api\/v1\/?$/, "");
+  return `${apiOrigin}${clean.startsWith("/") ? clean : `/${clean}`}`;
+}
+
+function normalizeDepositRecord(deposit: DepositRequest): DepositRequest {
+  const resolvedReceipt = resolveReceiptAssetUrl(
+    deposit.proof || deposit.receiptUrl
+  );
+  return {
+    ...deposit,
+    proof: resolvedReceipt,
+    receiptUrl: resolvedReceipt ?? deposit.receiptUrl ?? null,
+  };
+}
+
 export async function fetchAdminDepositsApi(): Promise<DepositRequest[]> {
   try {
     const res = await adminDepositsRequest<{ deposits: DepositRequest[] }>(
       "/admin/deposits",
       { method: "GET" }
     );
-    return res.deposits ?? [];
+    return (res.deposits ?? []).map(normalizeDepositRecord);
   } catch (err) {
     // Deposits endpoint is not yet implemented in Phase 1; return clean empty state.
     if (err instanceof AdminDepositsApiError && err.statusCode === 404) {
@@ -53,13 +79,23 @@ export async function fetchAdminDepositByIdApi(
       `/admin/deposits/${encodeURIComponent(id)}`,
       { method: "GET" }
     );
-    return res.deposit;
+    return res.deposit ? normalizeDepositRecord(res.deposit) : null;
   } catch (err) {
     if (err instanceof AdminDepositsApiError && err.statusCode === 404) {
       return null;
     }
     throw err;
   }
+}
+
+export async function recheckAdminDepositOcrApi(
+  id: string
+): Promise<DepositRequest> {
+  const res = await adminDepositsRequest<{ deposit: DepositRequest }>(
+    `/admin/deposits/${encodeURIComponent(id)}/recheck-ocr`,
+    { method: "POST" }
+  );
+  return normalizeDepositRecord(res.deposit);
 }
 
 export function getAdminDepositReceiptUrl(id: string): string {

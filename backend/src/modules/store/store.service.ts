@@ -4,6 +4,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import type { Cache } from 'cache-manager';
 import { InjectModel } from '@nestjs/mongoose';
@@ -17,6 +18,10 @@ import {
   validateSectionSlug,
 } from '../../common/utils/section-slug.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import {
+  ProductProviderMapping,
+  type ProductProviderMappingDocument,
+} from '../providers/schemas/product-provider-mapping.schema';
 import {
   StoreProduct,
   type StoreProductDocument,
@@ -63,6 +68,9 @@ export class StoreService {
     private readonly auditLogsService: AuditLogsService,
     @Inject(CACHE_MANAGER)
     private readonly cacheManager: Cache,
+    @Optional()
+    @InjectModel(ProductProviderMapping.name)
+    private readonly mappingModel?: Model<ProductProviderMappingDocument>,
   ) {}
 
   private async getStorefrontCacheVersion(): Promise<number> {
@@ -1430,6 +1438,9 @@ export class StoreService {
     const previousLogo = product.logo;
     const previousBanner = product.banner;
     await this.productModel.deleteOne({ _id: product._id }).exec();
+    await this.mappingModel
+      ?.deleteMany({ productId: product._id.toString() })
+      .exec();
 
     if (previousLogo && previousLogo.startsWith('/uploads/')) {
       await this.deleteStoreImageIfUnreferenced(previousLogo);

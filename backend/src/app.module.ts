@@ -1,8 +1,17 @@
 import { CacheModule } from '@nestjs/cache-manager';
-import { Logger, Module } from '@nestjs/common';
+import {
+  Logger,
+  type MiddlewareConsumer,
+  Module,
+  type NestModule,
+} from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
+import { EventEmitterModule } from '@nestjs/event-emitter';
+import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { NoSqlInjectionMiddleware } from './common/middleware/nosql-injection.middleware';
+import { SecurityBanModule } from './common/security/security-ban.module';
 import configuration from './config/configuration';
 import { validateEnv } from './config/env.validation';
 import { DatabaseModule } from './database/database.module';
@@ -24,6 +33,8 @@ import { StoreModule } from './modules/store/store.module';
 
 @Module({
   imports: [
+    EventEmitterModule.forRoot(),
+    ScheduleModule.forRoot(),
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: ['.env', '../.env'],
@@ -59,6 +70,7 @@ import { StoreModule } from './modules/store/store.module';
       },
     }),
     DatabaseModule,
+    SecurityBanModule,
     RolesModule,
     AdminsModule,
     AuditLogsModule,
@@ -82,4 +94,8 @@ import { StoreModule } from './modules/store/store.module';
     },
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(NoSqlInjectionMiddleware).forRoutes('*');
+  }
+}

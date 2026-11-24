@@ -4,6 +4,7 @@ import { Alexandria } from "next/font/google";
 import { RegistrationProvider } from "@/components/auth/RegistrationContext";
 import { StoreLoadingScreen } from "@/components/layout/StoreLoadingScreen";
 import { QueryProvider } from "@/components/providers/QueryProvider";
+import { ActiveDepositBanner } from "@/components/wallet/ActiveDepositBanner";
 import "./globals.css";
 
 const alexandria = Alexandria({
@@ -24,6 +25,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     <html
       lang="ar"
       dir="rtl"
+      data-scroll-behavior="smooth"
       className={`${alexandria.variable} dark`}
     >
       <head>
@@ -44,6 +46,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           <RegistrationProvider>
             <Suspense fallback={null}>
               <StoreLoadingScreen />
+              <ActiveDepositBanner />
             </Suspense>
             {children}
           </RegistrationProvider>

@@ -4,6 +4,10 @@ import { AdminsModule } from '../admins/admins.module';
 import { AuditLogsModule } from '../audit-logs/audit-logs.module';
 import { AuthModule } from '../auth/auth.module';
 import {
+  ProductProviderMapping,
+  ProductProviderMappingSchema,
+} from '../providers/schemas/product-provider-mapping.schema';
+import {
   ServiceProvider,
   ServiceProviderSchema,
 } from '../providers/schemas/service-provider.schema';
@@ -28,6 +32,10 @@ import { StoreService } from './store.service';
       { name: StoreSection.name, schema: StoreSectionSchema },
       { name: StoreProduct.name, schema: StoreProductSchema },
       { name: ServiceProvider.name, schema: ServiceProviderSchema },
+      {
+        name: ProductProviderMapping.name,
+        schema: ProductProviderMappingSchema,
+      },
     ]),
     AdminsModule,
     RolesModule,

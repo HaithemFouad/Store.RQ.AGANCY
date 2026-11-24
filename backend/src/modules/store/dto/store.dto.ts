@@ -14,6 +14,10 @@ import {
   MinLength,
   ValidateNested,
 } from 'class-validator';
+import {
+  SafeObjectId,
+  SafeText,
+} from '../../../common/validation/safe-text.decorator';
 
 export const DEFAULT_SECTION_ICON = 'category';
 export const DEFAULT_PRODUCT_ICON = 'inventory_2';
@@ -209,8 +213,35 @@ export class ProductPackageDto {
   @Min(0)
   costPrice!: number;
 
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  providerCostUsd?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  profitPct?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  totalUsd?: number;
+
   @IsIn(['auto', 'manual'])
   fulfillment!: 'auto' | 'manual';
+
+  @IsOptional()
+  @IsString()
+  providerId?: string;
+
+  @IsOptional()
+  @IsString()
+  externalProductId?: string;
+
+  @IsOptional()
+  @IsString()
+  providerName?: string;
 
   @IsBoolean()
   isActive!: boolean;
@@ -228,6 +259,14 @@ export class ProductServerDto {
 
   @IsIn(['auto', 'manual'])
   deliveryType!: 'auto' | 'manual';
+
+  @IsOptional()
+  @IsString()
+  providerId?: string;
+
+  @IsOptional()
+  @IsString()
+  externalProductId?: string;
 
   @IsArray()
   @ValidateNested({ each: true })
@@ -473,13 +512,12 @@ export class PublicProductsQueryDto {
 }
 
 export class PublicProductSearchQueryDto {
-  @IsString({ message: 'يرجى إدخال نص البحث.' })
+  @SafeText({ maxLength: 60 })
   @MinLength(2, { message: 'يجب إدخال حرفين على الأقل للبحث.' })
-  @MaxLength(80, { message: 'نص البحث طويل جداً.' })
   q!: string;
 
   @IsOptional()
-  @IsString()
+  @SafeObjectId()
   sectionId?: string;
 
   @IsOptional()

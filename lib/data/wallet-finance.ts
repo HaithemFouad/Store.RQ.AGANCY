@@ -37,7 +37,10 @@ export type TransactionType =
 
 export type DepositStatus =
   | "pending"
+  | "under_review"
+  | "confirmed"
   | "approved"
+  | "expired"
   | "rejected"
   | "cancelled"
   | "needs_new_receipt"
@@ -102,7 +105,9 @@ export type WalletTransaction = {
 
 export type DepositRequest = {
   id: string;
+  depositNumber?: string | null;
   customerId: string;
+  customerCode?: string;
   customerName: string;
   contactEmail?: string;
   contactPhone?: string;
@@ -116,7 +121,11 @@ export type DepositRequest = {
   senderAccount?: string;
   recipientAccount?: string;
   proof?: string;
+  receiptUrl?: string | null;
   receiptHash?: string;
+  ocrText?: string | null;
+  ocrConfidence?: number | null;
+  ocrStatus?: string | null;
   perceptualHash?: string;
   verificationStatus?: string;
   verificationScore?: number;
@@ -1156,7 +1165,10 @@ export const labels = {
   },
   deposit: {
     pending: "بانتظار المراجعة",
+    under_review: "قيد المراجعة",
+    confirmed: "مؤكد",
     approved: "معتمد",
+    expired: "منتهي المهلة",
     rejected: "مرفوض",
     cancelled: "ملغي",
     needs_new_receipt: "مطلوب إيصال جديد",

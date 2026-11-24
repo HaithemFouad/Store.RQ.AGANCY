@@ -241,7 +241,6 @@ export function ProviderCatalogModal({
 
   const handleOpenInProductForm = (ext: CachedProviderProduct) => {
     if (typeof window !== "undefined") {
-      const effectiveCostEgp = ext.costPriceEgp ?? ext.costPrice;
       sessionStorage.setItem(
         "rokn_provider_product_prefill",
         JSON.stringify({
@@ -251,12 +250,17 @@ export function ProviderCatalogModal({
           providerName: provider.name,
           categoryId: ext.categoryId,
           categoryLabel: ext.categoryLabel,
-          costPrice: effectiveCostEgp,
+          costPrice: ext.costPrice,
+          costPriceRaw: ext.costPriceRaw ?? null,
           costPriceEgp: ext.costPriceEgp ?? null,
           costPriceUsd: ext.costPriceUsd ?? null,
           currency: ext.currency,
+          pricingType: ext.pricingType,
+          allowedQuantities: ext.allowedQuantities ?? [],
           minQuantity: ext.minQuantity ?? null,
           maxQuantity: ext.maxQuantity ?? null,
+          minQuantityTotalRaw: ext.minQuantityTotalRaw ?? null,
+          minQuantityTotalDisplay: ext.minQuantityTotalDisplay ?? null,
           available: ext.available,
         })
       );
@@ -669,17 +673,27 @@ export function ProviderCatalogModal({
                               </div>
 
                               {ext.minQuantityTotalRaw && ext.currency && (
-                                <p className="text-[11px] text-secondary">
-                                  {ext.pricingType === "FIXED_PACKAGE_PRICE"
-                                    ? "تكلفة الباقة: "
-                                    : `التكلفة عند الحد الأدنى (${(ext.minQuantityForCalc ?? 1).toLocaleString("en-US")}): `}
-                                  <strong
-                                    dir="ltr"
-                                    className="text-on-surface font-mono"
-                                  >
-                                    {ext.minQuantityTotalRaw} {ext.currency}
-                                  </strong>
-                                </p>
+                                <div className="flex flex-wrap items-center gap-2 text-[11px] text-secondary">
+                                  <span>
+                                    {ext.pricingType === "FIXED_PACKAGE_PRICE"
+                                      ? "تكلفة الباقة: "
+                                      : `التكلفة عند الحد الأدنى (${(ext.minQuantityForCalc ?? 1).toLocaleString("en-US")}): `}
+                                    <strong
+                                      dir="ltr"
+                                      className="text-on-surface font-mono"
+                                    >
+                                      {ext.minQuantityTotalRaw} {ext.currency}
+                                    </strong>
+                                  </span>
+                                  {ext.minQuantityTotalDisplay && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-primary-container/15 border border-primary-container/30 text-primary-container font-bold">
+                                      <span>السعر المختصر:</span>
+                                      <span dir="ltr" className="font-mono">
+                                        {ext.minQuantityTotalDisplay}
+                                      </span>
+                                    </span>
+                                  )}
+                                </div>
                               )}
                             </div>
 

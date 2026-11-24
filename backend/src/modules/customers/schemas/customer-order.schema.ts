@@ -6,11 +6,25 @@ export type CustomerOrderDocument = HydratedDocument<CustomerOrder>;
 export type CustomerOrderStatus =
   | 'pending_review'
   | 'processing'
+  | 'provider_unknown'
+  | 'needs_admin_review'
   | 'completed'
   | 'rejected'
   | 'failed'
   | 'cancelled'
   | 'refunded';
+
+export interface OrderAttemptRecord {
+  attempt: number;
+  providerId: string;
+  providerSlug: string;
+  externalProductId: string;
+  orderUuid: string;
+  providerOrderId?: string | null;
+  outcome: string;
+  code?: number;
+  at: Date;
+}
 
 @Schema({
   collection: 'customer_orders',
@@ -88,6 +102,8 @@ export class CustomerOrder {
     enum: [
       'pending_review',
       'processing',
+      'provider_unknown',
+      'needs_admin_review',
       'completed',
       'rejected',
       'failed',
@@ -135,6 +151,59 @@ export class CustomerOrder {
   @Prop({ type: [String], default: [] })
   notes!: string[];
 
+  @Prop({
+    type: Types.ObjectId,
+    ref: 'ServiceProvider',
+    default: null,
+    index: true,
+  })
+  providerId?: Types.ObjectId | null;
+
+  @Prop({ type: String, default: null, trim: true })
+  providerSlug?: string | null;
+
+  @Prop({ type: String, default: null, trim: true })
+  providerProductId?: string | null;
+
+  @Prop({ type: String, default: null, trim: true, index: true })
+  providerOrderId?: string | null;
+
+  @Prop({ type: String, default: undefined, trim: true })
+  providerOrderUuid?: string;
+
+  @Prop({ type: String, default: null, trim: true })
+  providerStatus?: string | null;
+
+  @Prop({ type: Object, default: null })
+  providerParams?: Record<string, string | number | boolean> | null;
+
+  @Prop({ type: String, default: null })
+  replayApi?: string | null;
+
+  @Prop({ type: Object, default: null })
+  lastProviderResponse?: Record<string, unknown> | null;
+
+  @Prop({ type: String, default: null })
+  lastProviderError?: string | null;
+
+  @Prop({ type: [Object], default: [] })
+  attemptChain!: OrderAttemptRecord[];
+
+  @Prop({ type: Date, default: null, index: true })
+  nextSyncAt?: Date | null;
+
+  @Prop({ type: Number, default: 0, min: 0 })
+  syncAttempts!: number;
+
+  @Prop({ type: Date, default: null })
+  lockedUntil?: Date | null;
+
+  @Prop({ type: Date, default: null })
+  lastSyncAt?: Date | null;
+
+  @Prop({ type: Date, default: null })
+  syncStartedAt?: Date | null;
+
   createdAt!: Date;
   updatedAt!: Date;
 }
@@ -142,3 +211,14 @@ export class CustomerOrder {
 export const CustomerOrderSchema = SchemaFactory.createForClass(CustomerOrder);
 CustomerOrderSchema.index({ customerId: 1, createdAt: -1 });
 CustomerOrderSchema.index({ status: 1, createdAt: -1 });
+CustomerOrderSchema.index({ nextSyncAt: 1, status: 1, lockedUntil: 1 });
+CustomerOrderSchema.index({ providerId: 1, providerOrderId: 1 });
+CustomerOrderSchema.index(
+  { providerOrderUuid: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      providerOrderUuid: { $type: 'string', $gt: '' },
+    },
+  },
+);

@@ -14,6 +14,7 @@ import {
 } from "@/lib/api/customer-api";
 import {
   getCustomerMeApi,
+  resolveCustomerAssetUrl,
   type CustomerProfile,
 } from "@/lib/api/customer-auth";
 import type { DemoUser } from "@/types/store";
@@ -38,6 +39,7 @@ function mapCustomerToUser(customer: CustomerProfile): DemoUser {
     identityVerification: customer.kycVerified ? "Verified" : "Not verified",
     identityVerificationLabel: customer.kycVerified ? "موثّق" : "غير موثّق",
     apiEnabled: customer.apiEnabled,
+    avatarUrl: resolveCustomerAssetUrl(customer.avatarUrl),
   };
 }
 

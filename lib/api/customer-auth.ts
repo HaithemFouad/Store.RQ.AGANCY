@@ -2,6 +2,11 @@ const API_BASE_URL = (
   process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:4000/api/v1"
 ).replace(/\/+$/, "");
 
+import {
+  customerFetch,
+  maybeProactiveRefresh,
+} from "@/lib/api/customer-client";
+
 const API_ORIGIN = API_BASE_URL.replace(/\/api\/v1$/, "");
 
 export function resolveCustomerAssetUrl(
@@ -166,20 +171,47 @@ export async function loginCustomerApi(payload: {
   return (await response.json()) as { customer: CustomerProfile };
 }
 
+export async function googleLoginCustomerApi(payload: {
+  credential: string;
+  rememberMe?: boolean;
+}): Promise<{ customer: CustomerProfile }> {
+  const response = await customerFetch(
+    `/auth/google`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify(payload),
+    },
+    { skipAuthRedirect: true }
+  );
+
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response));
+  }
+
+  return (await response.json()) as { customer: CustomerProfile };
+}
+
 export async function getCustomerMeApi(): Promise<{
   customer: CustomerProfile;
 } | null> {
-  const response = await fetch(`${API_BASE_URL}/auth/me`, {
-    method: "GET",
-    credentials: "include",
-    cache: "no-store",
-  });
+  await maybeProactiveRefresh();
+  const response = await customerFetch(
+    "/auth/me",
+    { method: "GET" },
+    { skipAuthRedirect: true }
+  );
 
   if (!response.ok) {
     return null;
   }
 
   return (await response.json()) as { customer: CustomerProfile };
+}
+
+export async function logoutAllCustomerSessionsApi(): Promise<void> {
+  await customerFetch("/auth/logout-all", { method: "POST" });
 }
 
 export async function logoutCustomerApi(): Promise<void> {
@@ -197,11 +229,9 @@ export async function updateCustomerProfileApi(payload: {
   username: string;
   phone: string;
 }): Promise<{ customer: CustomerProfile }> {
-  const response = await fetch(`${API_BASE_URL}/auth/profile`, {
+  const response = await customerFetch(`/auth/profile`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    cache: "no-store",
     body: JSON.stringify(payload),
   });
 
@@ -218,10 +248,8 @@ export async function uploadCustomerAvatarApi(
   const formData = new FormData();
   formData.append("avatar", file);
 
-  const response = await fetch(`${API_BASE_URL}/auth/profile/avatar`, {
+  const response = await customerFetch(`/auth/profile/avatar`, {
     method: "POST",
-    credentials: "include",
-    cache: "no-store",
     body: formData,
   });
 
@@ -235,11 +263,34 @@ export async function uploadCustomerAvatarApi(
 export async function removeCustomerAvatarApi(): Promise<{
   customer: CustomerProfile;
 }> {
-  const response = await fetch(`${API_BASE_URL}/auth/profile/avatar`, {
+  const response = await customerFetch(`/auth/profile/avatar`, {
     method: "DELETE",
     credentials: "include",
     cache: "no-store",
   });
+
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response));
+  }
+
+  return (await response.json()) as { customer: CustomerProfile };
+}
+
+export async function completeCustomerProfileApi(payload: {
+  countryName: string;
+  phone: string;
+  currency?: string;
+  referralCode?: string;
+}): Promise<{ customer: CustomerProfile }> {
+  const response = await customerFetch(
+    `/auth/complete-profile`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    { skipAuthRedirect: true },
+  );
 
   if (!response.ok) {
     throw new Error(await parseErrorMessage(response));

@@ -24,6 +24,7 @@ import { CsrfGuard } from '../../common/guards/csrf.guard';
 import { PermissionsGuard } from '../../common/guards/permissions.guard';
 import { extractRequestMeta } from '../../common/utils/request-meta.util';
 import { CUSTOMER_ACCESS_COOKIE } from '../customer-auth/customer-auth.service';
+import { CbeRateSource } from './cbe-rate-source.service';
 import { CurrenciesService } from './currencies.service';
 import {
   CreateStoreCurrencyDto,
@@ -56,7 +57,53 @@ export class PublicCurrenciesController {
 @UseGuards(AdminJwtGuard, CsrfGuard, PermissionsGuard)
 @Controller('admin/currencies')
 export class AdminCurrenciesController {
-  constructor(private readonly currenciesService: CurrenciesService) {}
+  constructor(
+    private readonly currenciesService: CurrenciesService,
+    private readonly cbeRateSource: CbeRateSource,
+  ) {}
+
+  @Get('usd-egp-reference')
+  @RequirePermissions(
+    'sub:store:currencies',
+    'sub:store:products',
+    'content:store:view',
+  )
+  @ApiOperation({
+    summary:
+      'Get daily Central Bank of Egypt USD/EGP reference rate for display only',
+  })
+  async getUsdEgpReference() {
+    return this.cbeRateSource.getReferenceRate();
+  }
+
+  @Post('usd-egp-reference/refresh')
+  @Throttle({ default: { limit: 1, ttl: 60000 } })
+  @RequirePermissions(
+    'sub:store:currencies',
+    'sub:store:products',
+    'content:store:view',
+  )
+  @ApiOperation({
+    summary: 'Trigger immediate refresh of CBE USD/EGP reference rate (rate-limited 1/min)',
+  })
+  async refreshUsdEgpReference() {
+    return this.cbeRateSource.refreshIfNewerDate();
+  }
+
+  @Post('usd-egp-reference/manual')
+  @RequirePermissions(
+    'sub:store:currencies',
+    'sub:store:products',
+    'content:store:view',
+  )
+  @ApiOperation({
+    summary: 'Manually set fallback CBE USD/EGP reference rate (source: manual)',
+  })
+  async setManualUsdEgpReference(
+    @Body() dto: { rate: string | number; rateDate: string; rateType?: string },
+  ) {
+    return this.cbeRateSource.setManualReferenceRate(dto);
+  }
 
   @Get()
   @RequirePermissions('sub:store:currencies')

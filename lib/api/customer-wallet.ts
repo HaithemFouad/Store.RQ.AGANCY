@@ -1,6 +1,4 @@
-const API_BASE_URL = (
-  process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:4000/api/v1"
-).replace(/\/+$/, "");
+import { customerFetch } from "@/lib/api/customer-client";
 
 export interface CustomerWalletSummary {
   balance: number;
@@ -30,10 +28,8 @@ export interface CustomerWalletLedgerResponse {
 }
 
 export async function fetchMyWalletLedgerApi(): Promise<CustomerWalletLedgerResponse> {
-  const response = await fetch(`${API_BASE_URL}/wallet/ledger`, {
+  const response = await customerFetch("/wallet/ledger", {
     method: "GET",
-    credentials: "include",
-    cache: "no-store",
   });
 
   if (!response.ok) {

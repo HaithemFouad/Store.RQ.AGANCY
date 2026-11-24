@@ -376,6 +376,7 @@ describe('Provider Catalog, Profit Margin & 24h Auto-Sync (e2e)', () => {
       .send({
         externalProductId: 'EXT-100',
         profitMarginPct: 20,
+        profitMode: 'MARKUP',
       })
       .expect(201);
 
@@ -396,6 +397,7 @@ describe('Provider Catalog, Profit Margin & 24h Auto-Sync (e2e)', () => {
       .send({
         externalProductId: 'EXT-100',
         profitMarginPct: 10,
+        profitMode: 'MARKUP',
       })
       .expect(409);
 
@@ -410,6 +412,7 @@ describe('Provider Catalog, Profit Margin & 24h Auto-Sync (e2e)', () => {
       .send({
         externalProductId: 'EXT-200',
         profitMarginPct: 25,
+        profitMode: 'MARKUP',
       })
       .expect(201);
 

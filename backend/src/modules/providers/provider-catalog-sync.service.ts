@@ -13,9 +13,13 @@ import {
   areDecimalPricesEqual,
   calculateOriginalCostDecimal,
   calculateSellPriceDecimal,
+  calculateStoreProductImportPricing,
   convertProviderCostToStoreCurrency,
+  formatProviderMoney,
   normalizeDecimalInput,
+  parseDecimalToScaled,
   type ProviderPricingType,
+  type ProviderProfitMode,
 } from '../../common/utils/provider-pricing-decimal.util';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -60,7 +64,12 @@ export function calculateSellingPrice(
   providerCost: number | string,
   profitMarginPct: number,
 ): number {
-  return calculateSellPriceDecimal(providerCost, profitMarginPct, 2);
+  const numericCost = Number(providerCost);
+  const precision =
+    Number.isFinite(numericCost) && Math.abs(numericCost) > 0 && Math.abs(numericCost) < 1
+      ? 6
+      : 2;
+  return calculateSellPriceDecimal(providerCost, profitMarginPct, precision);
 }
 
 function resolveNormalizedAvailability(
@@ -216,7 +225,7 @@ export class ProviderCatalogSyncService {
           providerCurrency: 'USD',
           storeCurrency: 'EGP',
           storeRatePerUsd: String(usdToEgpRate),
-          targetDecimals: 4,
+          targetDecimals: 8,
         });
         if (convEgp) {
           costPriceEgp = convEgp.storeCostNumber;
@@ -556,14 +565,40 @@ export class ProviderCatalogSyncService {
       this.getStoreUsdToEgpRate(),
     ]);
 
+    const productObjectIds = mappings
+      .map((m) => m.productId)
+      .filter((pid) => Types.ObjectId.isValid(pid))
+      .map((pid) => new Types.ObjectId(pid));
+    const existingStoreProducts =
+      productObjectIds.length > 0
+        ? await this.storeProductModel
+            .find({ _id: { $in: productObjectIds }, isArchived: { $ne: true } })
+            .select('_id')
+            .lean()
+            .exec()
+        : [];
+    const activeStoreProductIds = new Set(
+      existingStoreProducts.map((sp) => sp._id.toString()),
+    );
+
+    const orphanMappingIds: Types.ObjectId[] = [];
     const mappingByExternalId = new Map<
       string,
       ProductProviderMappingDocument
     >();
     for (const m of mappings) {
+      if (!activeStoreProductIds.has(m.productId)) {
+        orphanMappingIds.push(m._id);
+        continue;
+      }
       if (m.externalProductId) {
         mappingByExternalId.set(m.externalProductId, m);
       }
+    }
+    if (orphanMappingIds.length > 0) {
+      await this.mappingModel
+        .deleteMany({ _id: { $in: orphanMappingIds } })
+        .exec();
     }
 
     return {
@@ -602,6 +637,7 @@ export class ProviderCatalogSyncService {
 
         let minQuantityForCalc: number | null = null;
         let minQuantityTotalRaw: string | null = null;
+        let minQuantityTotalDisplay: string | null = null;
         let minQuantityTotalEgp: string | null = null;
 
         if (
@@ -625,6 +661,10 @@ export class ProviderCatalogSyncService {
             });
             minQuantityForCalc = origMinCost.quantityUsed;
             minQuantityTotalRaw = origMinCost.amountRaw;
+            minQuantityTotalDisplay = formatProviderMoney(
+              origMinCost.amountRaw,
+              effectiveCurrency,
+            );
 
             const convertedMin = convertProviderCostToStoreCurrency({
               amountInProviderCurrency: origMinCost.amountRaw,
@@ -660,6 +700,7 @@ export class ProviderCatalogSyncService {
           costPriceUsd,
           minQuantityForCalc,
           minQuantityTotalRaw,
+          minQuantityTotalDisplay,
           minQuantityTotalEgp,
           secondaryPrices: p.secondaryPrices ?? null,
           localDisplayPrices: p.localDisplayPrices ?? null,
@@ -687,11 +728,161 @@ export class ProviderCatalogSyncService {
    * Adds a cached ProviderProduct to the Store with independent Profit Margin %.
    * Prevents duplicate additions of the same provider product.
    */
+  async previewProviderProductImport(
+    providerId: string,
+    input: {
+      externalProductId: string;
+      costRatePerUsd?: string;
+      profitMode?: ProviderProfitMode;
+      profitPct?: number;
+      minProfitEgp?: string;
+      quantity?: number;
+    },
+  ) {
+    if (
+      !input.profitMode ||
+      input.profitPct === undefined ||
+      input.profitPct === null ||
+      !Number.isFinite(input.profitPct) ||
+      input.profitPct < 0
+    ) {
+      throw new BadRequestException('حدد نوع وقيمة الربح أولاً.');
+    }
+    if (!Types.ObjectId.isValid(providerId)) {
+      throw new NotFoundException('مزود الخدمة غير موجود.');
+    }
+    const provider = await this.providerModel.findById(providerId).exec();
+    if (!provider) {
+      throw new NotFoundException('مزود الخدمة غير موجود.');
+    }
+
+    const providerProduct = await this.providerProductModel
+      .findOne({
+        providerId: provider._id,
+        externalId: input.externalProductId.trim(),
+      })
+      .exec();
+
+    if (!providerProduct) {
+      throw new NotFoundException(
+        'منتج المزود غير موجود في الكتالوج المحلي. يرجى جلب المنتجات أولاً.',
+      );
+    }
+
+    const { effectiveCurrency, effectivePricingType } =
+      this.resolveEffectiveProductPricing(providerProduct, provider);
+
+    if (!effectiveCurrency || !effectivePricingType) {
+      throw new BadRequestException(
+        'بيانات العملة أو نوع التسعير غير مكتملة لهذا المنتج؛ يرجى مراجعته أولاً.',
+      );
+    }
+
+    const storeRatePerUsd = await this.getStoreUsdToEgpRate();
+    const effectiveRate =
+      input.costRatePerUsd?.trim() ||
+      (storeRatePerUsd ? String(storeRatePerUsd) : '');
+
+    if (!effectiveRate) {
+      throw new BadRequestException(
+        'سعر صرف الدولار للمتجر غير مضبوط؛ يرجى إدخال سعر الصرف المستخدم أو ضبطه في الأسعار الإضافية.',
+      );
+    }
+
+    const defaultQty =
+      effectivePricingType === 'FIXED_PACKAGE_PRICE'
+        ? 1
+        : effectivePricingType === 'QUANTITY_BASED_PRICE'
+          ? (providerProduct.allowedQuantities?.[0] ??
+            providerProduct.minQuantity ??
+            1)
+          : (providerProduct.minQuantity ?? 1);
+
+    const targetQty = input.quantity ?? defaultQty;
+    const rawAmount =
+      providerProduct.costPriceRaw ??
+      normalizeDecimalInput(providerProduct.costPrice) ??
+      '0';
+
+    const calc = calculateStoreProductImportPricing({
+      pricingType: effectivePricingType,
+      baseAmountRaw: rawAmount,
+      providerCurrency: effectiveCurrency,
+      quantity: targetQty,
+      allowedQuantities: providerProduct.allowedQuantities,
+      costRatePerUsd: effectiveRate,
+      profitMode: input.profitMode,
+      profitPct: input.profitPct,
+      minProfitEgp: input.minProfitEgp,
+      storeCurrency: 'EGP',
+    });
+
+    const warnings = [...calc.warnings];
+    if (
+      storeRatePerUsd &&
+      Number(calc.costRatePerUsd) < Number(storeRatePerUsd)
+    ) {
+      warnings.push(
+        `سعر الصرف المدخل (${calc.costRatePerUsd}) أقل من سعر صرف المتجر الحالي (${storeRatePerUsd})؛ قد يقلص ذلك الربح الفعلي.`,
+      );
+    }
+
+    let cbeSellEgp: string | null = null;
+    let differsFromCbeOverHalfPct = false;
+    try {
+      const cbeDoc = await this.connection
+        .collection('cbe_reference_rates')
+        .findOne<{ rate?: string | null }>({ singletonKey: 'USD_EGP' });
+      if (cbeDoc?.rate && effectiveCurrency === 'USD') {
+        const convCbe = convertProviderCostToStoreCurrency({
+          amountInProviderCurrency: calc.totalSellOriginalRaw,
+          providerCurrency: 'USD',
+          storeCurrency: 'EGP',
+          storeRatePerUsd: cbeDoc.rate,
+          targetDecimals: 2,
+        });
+        if (convCbe) {
+          cbeSellEgp = convCbe.storeCostRaw;
+          const storedScaled = parseDecimalToScaled(calc.totalSellEgp).scaled;
+          const cbeScaled = parseDecimalToScaled(cbeSellEgp).scaled;
+          if (cbeScaled > 0n) {
+            const diff =
+              storedScaled >= cbeScaled
+                ? storedScaled - cbeScaled
+                : cbeScaled - storedScaled;
+            differsFromCbeOverHalfPct = diff * 1000n > cbeScaled * 5n;
+          }
+        }
+      }
+    } catch {
+      // CBE reference rate is optional display-only
+    }
+
+    return {
+      externalProductId: providerProduct.externalId,
+      name: providerProduct.name,
+      providerName: provider.name,
+      storeRatePerUsd: storeRatePerUsd ? String(storeRatePerUsd) : null,
+      cbeSellEgp,
+      differsFromCbeOverHalfPct,
+      ...calc,
+      warnings,
+    };
+  }
+
+  /**
+   * Adds a cached ProviderProduct to the Store with independent Profit Margin % (using BigInt decimal calculation).
+   * Prevents duplicate additions of the same provider product.
+   */
   async addProviderProductToStore(
     providerId: string,
     input: {
       externalProductId: string;
       profitMarginPct: number;
+      profitMode?: ProviderProfitMode;
+      costRatePerUsd?: string;
+      minProfitEgp?: string;
+      quantity?: number;
       name?: string;
       sectionId?: string;
       description?: string;
@@ -733,23 +924,17 @@ export class ProviderCatalogSyncService {
       );
     }
 
-    const usdToEgpRate = await this.getStoreUsdToEgpRate();
-    const { effectiveCurrency, effectivePricingType } =
-      this.resolveEffectiveProductPricing(providerProduct, provider);
+    const preview = await this.previewProviderProductImport(providerId, {
+      externalProductId: input.externalProductId,
+      costRatePerUsd: input.costRatePerUsd,
+      profitMode: input.profitMode,
+      profitPct: input.profitMarginPct,
+      minProfitEgp: input.minProfitEgp,
+      quantity: input.quantity,
+    });
 
-    const { costPriceEgp, exchangeRateUsed } = this.resolveEgpAndUsdPrices(
-      providerProduct.costPrice,
-      providerProduct.costPriceRaw,
-      effectiveCurrency,
-      providerProduct.secondaryPrices,
-      usdToEgpRate,
-    );
-    const effectiveCostEgp = costPriceEgp ?? providerProduct.costPrice;
-
-    const sellPrice = calculateSellingPrice(
-      effectiveCostEgp,
-      input.profitMarginPct,
-    );
+    const unitCostEgpNum = Number(preview.unitCostEgp);
+    const unitSellEgpNum = Number(preview.unitSellEgp);
     const isAvailableForPurchase =
       providerProduct.availability !== 'unavailable';
 
@@ -777,31 +962,45 @@ export class ProviderCatalogSyncService {
       openingType: 'direct_modal',
       pricingType: 'single',
       fulfillment: 'auto',
-      costPrice: effectiveCostEgp,
+      costPrice: unitCostEgpNum,
       profitMarginPct: input.profitMarginPct,
-      sellPrice,
-      singlePrice: { costPrice: effectiveCostEgp, sellPrice },
+      profitMode: preview.profitMode,
+      rateSnapshot: preview.costRatePerUsd,
+      sellPrice: unitSellEgpNum,
+      singlePrice: { costPrice: unitCostEgpNum, sellPrice: unitSellEgpNum },
       currency: 'EGP',
-      fields: [
-        {
-          id: 'fld-default-qty',
-          label: 'الكمية المطلوبة',
-          kind: 'quantity',
-          placeholder: `أدخل الكمية (الحد الأدنى ${minQty})`,
-          required: true,
-          min: minQty,
-          ...(maxQty !== undefined ? { max: maxQty } : {}),
-          order: 1,
-        },
-        {
-          id: 'fld-default-userid',
-          label: 'معرف المستخدم (User ID)',
-          kind: 'user_id',
-          placeholder: 'أدخل معرف الحساب أو الـ ID',
-          required: true,
-          order: 2,
-        },
-      ],
+      fields:
+        preview.pricingType === 'FIXED_PACKAGE_PRICE'
+          ? [
+              {
+                id: 'fld-default-userid',
+                label: 'معرف المستخدم (User ID)',
+                kind: 'user_id',
+                placeholder: 'أدخل معرف الحساب أو الـ ID',
+                required: true,
+                order: 1,
+              },
+            ]
+          : [
+              {
+                id: 'fld-default-qty',
+                label: 'الكمية المطلوبة',
+                kind: 'quantity',
+                placeholder: `أدخل الكمية (الحد الأدنى ${minQty})`,
+                required: true,
+                min: minQty,
+                ...(maxQty !== undefined ? { max: maxQty } : {}),
+                order: 1,
+              },
+              {
+                id: 'fld-default-userid',
+                label: 'معرف المستخدم (User ID)',
+                kind: 'user_id',
+                placeholder: 'أدخل معرف الحساب أو الـ ID',
+                required: true,
+                order: 2,
+              },
+            ],
       availability: providerProduct.availability,
       isAvailableForPurchase,
       isActive: true,
@@ -816,16 +1015,19 @@ export class ProviderCatalogSyncService {
       providerProductId: providerProduct._id,
       externalProductId: providerProduct.externalId,
       providerCategoryName: providerProduct.categoryName,
-      providerCost: effectiveCostEgp,
-      providerCostRaw:
-        providerProduct.costPriceRaw ??
-        normalizeDecimalInput(providerProduct.costPrice) ??
-        '0',
-      providerCurrency: effectiveCurrency,
-      pricingType: effectivePricingType,
-      exchangeRateUsed: exchangeRateUsed ?? null,
+      providerCost: unitCostEgpNum,
+      providerCostRaw: preview.unitCostOriginalRaw,
+      providerCurrency: preview.providerCurrency,
+      pricingType: preview.pricingType,
+      exchangeRateUsed: preview.costRatePerUsd,
+      rateSnapshot: preview.costRatePerUsd,
+      profitMode: preview.profitMode,
+      minProfitEgp:
+        input.minProfitEgp && Number.isFinite(Number(input.minProfitEgp))
+          ? Number(input.minProfitEgp)
+          : null,
       profitMarginPct: input.profitMarginPct,
-      calculatedSellPrice: sellPrice,
+      calculatedSellPrice: unitSellEgpNum,
       availability: providerProduct.availability,
       isAvailableForPurchase,
       lastSyncedAt: new Date(),
@@ -841,7 +1043,7 @@ export class ProviderCatalogSyncService {
       module: 'مزودو الخدمات',
       action: 'إضافة منتج مزود إلى المتجر',
       entityId: storeProduct._id.toString(),
-      summary: `تمت إضافة (${storeProduct.name}) للمتجر بتكلفة ${providerProduct.costPrice} وهامش ربح ${input.profitMarginPct}% وسعر بيع ${sellPrice}.`,
+      summary: `تمت إضافة (${storeProduct.name}) للمتجر بإجمالي تكلفة ${preview.totalCostEgp} ج.م وإجمالي بيع ${preview.totalSellEgp} ج.م (${preview.profitMode} ${input.profitMarginPct}%).`,
       result: 'success',
       ...meta,
     });
@@ -864,6 +1066,7 @@ export class ProviderCatalogSyncService {
         lastSyncedAt: storeProduct.lastSyncedAt,
       },
       mappingId: mapping._id.toString(),
+      preview,
     };
   }
 

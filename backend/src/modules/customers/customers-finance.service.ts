@@ -3,12 +3,26 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Connection, Model, Types } from 'mongoose';
 import type { AuthenticatedAdminContext } from '../../common/decorators/current-admin.decorator';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { createDepositWithUniqueNumber } from './deposit-number.util';
+import { DepositOcrService } from './deposit-ocr.service';
+import { resolvePrivateReceiptPath } from './deposit-receipt-storage.util';
+import {
+  assertDepositTransition,
+  buildStatusHistoryEntry,
+  DEPOSIT_EXPIRY_MS,
+} from './deposit-state-machine';
+import {
+  canTransitionOrderStatus,
+  isFinalOrderStatus,
+} from './order-state-machine';
 import {
   Customer,
   type CustomerDocument,
@@ -47,6 +61,8 @@ export class CustomersFinanceService {
     @InjectModel(CustomerOrder.name)
     private readonly orderModel: Model<CustomerOrderDocument>,
     private readonly auditLogsService: AuditLogsService,
+    @Optional() private readonly depositOcrService?: DepositOcrService,
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   private async resolveCustomer(idOrCode: string): Promise<CustomerDocument> {
@@ -418,6 +434,7 @@ export class CustomersFinanceService {
       customerId: string;
       amount: number;
       paymentMethod: string;
+      senderNumber?: string;
       transactionReference?: string;
       receiptUrl?: string;
     },
@@ -425,14 +442,29 @@ export class CustomersFinanceService {
     meta: RequestMeta,
   ) {
     const customer = await this.resolveCustomer(input.customerId);
-    const deposit = await this.depositModel.create({
-      customerId: customer._id,
-      amount: Math.round(input.amount * 100) / 100,
-      paymentMethod: input.paymentMethod.trim(),
-      status: 'pending',
-      transactionReference: input.transactionReference?.trim() || '',
-      receiptUrl: input.receiptUrl?.trim() || null,
-    });
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + DEPOSIT_EXPIRY_MS);
+    const deposit = await createDepositWithUniqueNumber((depositNumber) =>
+      this.depositModel.create({
+        depositNumber,
+        customerId: customer._id,
+        amount: Math.round(input.amount * 100) / 100,
+        paymentMethod: input.paymentMethod.trim(),
+        senderNumber: input.senderNumber?.trim() || '',
+        status: 'pending',
+        expiresAt,
+        transactionReference: input.transactionReference?.trim() || '',
+        receiptUrl: input.receiptUrl?.trim() || null,
+        statusHistory: [
+          buildStatusHistoryEntry({
+            from: null,
+            to: 'pending',
+            actor: admin.email,
+            at: now,
+          }),
+        ],
+      }),
+    );
 
     await this.auditLogsService.record({
       actorId: admin.id,
@@ -467,7 +499,7 @@ export class CustomersFinanceService {
         throw new NotFoundException('طلب الإيداع غير موجود.');
       }
 
-      if (existing.status === 'approved') {
+      if (existing.status === 'confirmed' || existing.status === 'approved') {
         const customer = await this.customerModel
           .findById(existing.customerId)
           .session(session)
@@ -480,21 +512,30 @@ export class CustomersFinanceService {
         };
       }
 
-      if (existing.status !== 'pending') {
-        throw new ConflictException(
-          'لا يمكن اعتماد طلب إيداع تم البت فيه مسبقاً.',
-        );
-      }
+      assertDepositTransition(existing.status, 'confirmed');
+      const now = new Date();
+      const reviewNote = input.internalNotes?.trim() || existing.internalNotes;
 
       const lockedDeposit = await this.depositModel
         .findOneAndUpdate(
-          { _id: existing._id, status: 'pending' },
+          { _id: existing._id, status: existing.status },
           {
             $set: {
-              status: 'approved',
+              status: 'confirmed',
+              confirmedAt: now,
               reviewedBy: admin.email,
-              reviewedAt: new Date(),
-              internalNotes: input.internalNotes?.trim() || existing.internalNotes,
+              reviewedAt: now,
+              reviewNote: input.internalNotes?.trim() || null,
+              internalNotes: reviewNote,
+            },
+            $push: {
+              statusHistory: buildStatusHistoryEntry({
+                from: existing.status,
+                to: 'confirmed',
+                actor: admin.email,
+                at: now,
+                note: input.internalNotes?.trim(),
+              }),
             },
           },
           { new: true, session: session ?? undefined },
@@ -513,7 +554,7 @@ export class CustomersFinanceService {
         throw new NotFoundException('العميل المرتبط بالإيداع غير موجود.');
       }
 
-      await this.applyWalletMovement({
+      const { transaction } = await this.applyWalletMovement({
         customerId: customer._id,
         direction: 'credit',
         type: 'deposit',
@@ -524,6 +565,17 @@ export class CustomersFinanceService {
         idempotencyKey: `deposit_approve_${lockedDeposit._id.toString()}`,
         session,
       });
+
+      if (transaction?._id) {
+        await this.depositModel
+          .updateOne(
+            { _id: lockedDeposit._id },
+            { $set: { walletTransactionId: transaction._id } },
+            session ? { session } : undefined,
+          )
+          .exec();
+        lockedDeposit.walletTransactionId = transaction._id;
+      }
 
       await this.auditLogsService.record({
         actorId: admin.id,
@@ -552,17 +604,38 @@ export class CustomersFinanceService {
     if (!Types.ObjectId.isValid(depositId)) {
       throw new NotFoundException('طلب الإيداع غير موجود.');
     }
+    const cleanReason = input.reason?.trim();
+    if (!cleanReason) {
+      throw new BadRequestException('يرجى إدخال سبب الرفض.');
+    }
 
+    const existing = await this.depositModel.findById(depositId).exec();
+    if (!existing) {
+      throw new NotFoundException('طلب الإيداع غير موجود.');
+    }
+    assertDepositTransition(existing.status, 'rejected');
+
+    const now = new Date();
     const updated = await this.depositModel
       .findOneAndUpdate(
-        { _id: new Types.ObjectId(depositId), status: 'pending' },
+        { _id: existing._id, status: existing.status },
         {
           $set: {
             status: 'rejected',
             reviewedBy: admin.email,
-            reviewedAt: new Date(),
-            rejectionReason: input.reason?.trim() || 'مرفوض إدارياً',
-            internalNotes: input.internalNotes?.trim() || '',
+            reviewedAt: now,
+            rejectionReason: cleanReason,
+            reviewNote: input.internalNotes?.trim() || null,
+            internalNotes: input.internalNotes?.trim() || existing.internalNotes,
+          },
+          $push: {
+            statusHistory: buildStatusHistoryEntry({
+              from: existing.status,
+              to: 'rejected',
+              actor: admin.email,
+              at: now,
+              note: cleanReason,
+            }),
           },
         },
         { new: true },
@@ -595,7 +668,7 @@ export class CustomersFinanceService {
     };
   }
 
-  async listDeposits(customerId?: Types.ObjectId) {
+  async listDeposits(customerId?: Types.ObjectId, search?: string) {
     const query = customerId ? { customerId } : {};
     const [deposits, customers] = await Promise.all([
       this.depositModel.find(query).sort({ createdAt: -1 }).exec(),
@@ -604,9 +677,32 @@ export class CustomersFinanceService {
     const custMap = new Map<string, CustomerDocument>();
     for (const c of customers) custMap.set(c._id.toString(), c);
 
-    return deposits.map((d) => {
+    const formatted = deposits.map((d) => {
       const c = custMap.get(d.customerId.toString());
       return c ? this.formatDeposit(d, c) : this.formatDeposit(d, null);
+    });
+
+    const trimmed = search?.trim();
+    if (!trimmed) {
+      return formatted;
+    }
+
+    const q = trimmed.toLowerCase();
+    const qNumeric = q.replace(/^#/, '');
+    return formatted.filter((d) => {
+      if (
+        d.depositNumber &&
+        (d.depositNumber === qNumeric || d.depositNumber.startsWith(qNumeric))
+      ) {
+        return true;
+      }
+      return (
+        d.id.toLowerCase().includes(q) ||
+        d.customerName.toLowerCase().includes(q) ||
+        d.customerCode.toLowerCase().includes(q) ||
+        d.paymentMethod.toLowerCase().includes(q) ||
+        d.transactionReference.toLowerCase().includes(q)
+      );
     });
   }
 
@@ -622,6 +718,61 @@ export class CustomersFinanceService {
       .findById(deposit.customerId)
       .exec();
     return this.formatDeposit(deposit, customer);
+  }
+
+  async getDepositReceiptFilePath(depositId: string): Promise<string> {
+    if (!Types.ObjectId.isValid(depositId)) {
+      throw new NotFoundException('طلب الإيداع غير موجود.');
+    }
+    const deposit = await this.depositModel.findById(depositId).exec();
+    if (!deposit || !deposit.receiptUrl) {
+      throw new NotFoundException('صورة الإيصال غير موجودة.');
+    }
+    const resolved = resolvePrivateReceiptPath(deposit.receiptUrl);
+    if (!resolved) {
+      throw new NotFoundException('ملف الإيصال غير متوفر على الخادم.');
+    }
+    return resolved;
+  }
+
+  async recheckDepositOcr(depositId: string) {
+    if (!Types.ObjectId.isValid(depositId)) {
+      throw new NotFoundException('طلب الإيداع غير موجود.');
+    }
+    const deposit = await this.depositModel.findById(depositId).exec();
+    if (!deposit) {
+      throw new NotFoundException('طلب الإيداع غير موجود.');
+    }
+    if (!deposit.receiptUrl) {
+      throw new BadRequestException('لا يوجد إيصال مرفق لهذا الطلب.');
+    }
+    if (!this.depositOcrService) {
+      throw new BadRequestException('خدمة فحص النصوص (OCR) غير متاحة.');
+    }
+
+    const ocrResult = await this.depositOcrService.analyzeReceiptUrl(
+      deposit.receiptUrl,
+    );
+
+    const updated = await this.depositModel
+      .findByIdAndUpdate(
+        deposit._id,
+        {
+          $set: {
+            ocrText: ocrResult.ocrText,
+            ocrConfidence: ocrResult.ocrConfidence,
+            ocrStatus: ocrResult.ocrStatus,
+            receiptSha256: ocrResult.receiptSha256,
+          },
+        },
+        { new: true },
+      )
+      .exec();
+
+    const customer = await this.customerModel
+      .findById(deposit.customerId)
+      .exec();
+    return this.formatDeposit(updated ?? deposit, customer);
   }
 
   async createOrder(
@@ -726,8 +877,14 @@ export class CustomersFinanceService {
       throw new NotFoundException('الطلب غير موجود.');
     }
 
-    return this.runWithOptionalTransaction(async (session) => {
-      const prevStatus = order.status;
+    const prevStatus = order.status;
+    if (prevStatus !== status) {
+      if (isFinalOrderStatus(prevStatus) || !canTransitionOrderStatus(prevStatus, status)) {
+        throw new BadRequestException('لا يمكن نقل الطلب إلى هذه الحالة.');
+      }
+    }
+
+    const result = await this.runWithOptionalTransaction(async (session) => {
       if (status === 'refunded' && prevStatus !== 'refunded' && order.finalPrice > 0) {
         await this.applyWalletMovement({
           customerId: order.customerId,
@@ -740,17 +897,33 @@ export class CustomersFinanceService {
           idempotencyKey: `refund_${order._id.toString()}`,
           session,
         });
-        order.paymentStatus = 'refunded';
       }
 
-      order.status = status;
+      const updateOps: Record<string, unknown> = {
+        $set: {
+          status,
+          ...(status === 'refunded' ? { paymentStatus: 'refunded' } : {}),
+          ...(isFinalOrderStatus(status) ? { nextSyncAt: null, lockedUntil: null } : {}),
+        },
+      };
       if (note?.trim()) {
-        order.notes.push(`${admin.email}: ${note.trim()}`);
+        updateOps.$push = { notes: `${admin.email}: ${note.trim()}` };
       }
-      await order.save({ session: session ?? undefined });
+
+      const updatedOrder = await this.orderModel
+        .findOneAndUpdate(
+          { _id: order._id, status: prevStatus },
+          updateOps,
+          { new: true, session: session ?? undefined },
+        )
+        .exec();
+
+      if (!updatedOrder) {
+        throw new ConflictException('تغيرت حالة الطلب بالفعل، يرجى التحديث.');
+      }
 
       const customer = await this.customerModel
-        .findById(order.customerId)
+        .findById(updatedOrder.customerId)
         .session(session)
         .exec();
 
@@ -759,14 +932,28 @@ export class CustomersFinanceService {
         actorEmail: admin.email,
         module: 'الطلبات',
         action: 'تغيير حالة طلب',
-        entityId: order._id.toString(),
-        summary: `تغيير حالة الطلب ${order.orderNumber} من ${prevStatus} إلى ${status}.`,
+        entityId: updatedOrder._id.toString(),
+        summary: `تغيير حالة الطلب ${updatedOrder.orderNumber} من ${prevStatus} إلى ${status}.`,
         result: 'success',
         ...meta,
       });
 
-      return { order: this.formatOrder(order, customer) };
+      return { updatedOrder, customer };
     });
+
+    if (prevStatus !== status) {
+      this.eventEmitter?.emit('order.status.changed', {
+        orderId: result.updatedOrder._id.toString(),
+        orderNumber: result.updatedOrder.orderNumber,
+        customerId: result.updatedOrder.customerId.toString(),
+        previousStatus: prevStatus,
+        newStatus: status,
+        replayApi: result.updatedOrder.replayApi ?? null,
+        source: 'manual',
+      });
+    }
+
+    return { order: this.formatOrder(result.updatedOrder, result.customer) };
   }
 
   async listOrders(customerId?: Types.ObjectId) {
@@ -784,6 +971,8 @@ export class CustomersFinanceService {
     const counts: Record<CustomerOrderStatus, number> = {
       pending_review: 0,
       processing: 0,
+      provider_unknown: 0,
+      needs_admin_review: 0,
       completed: 0,
       rejected: 0,
       failed: 0,
@@ -936,6 +1125,7 @@ export class CustomersFinanceService {
         const c = custMap.get(d.customerId.toString());
         return {
           id: d._id.toString(),
+          depositNumber: d.depositNumber ?? null,
           customerId: d.customerId.toString(),
           customerName: c?.displayName ?? 'عميل',
           amountEgp: d.amount,
@@ -1004,8 +1194,12 @@ export class CustomersFinanceService {
   }
 
   formatDeposit(d: CustomerDepositDocument, c: CustomerDocument | null) {
+    const normalizedStatus =
+      d.status === 'approved' ? 'confirmed' : d.status;
     return {
       id: d._id.toString(),
+      depositNumber: d.depositNumber ?? null,
+      requestNumber: d.depositNumber ?? null,
       customerId: d.customerId.toString(),
       customerCode: c?.customerCode ?? '',
       customerName: c?.displayName ?? 'عميل',
@@ -1013,13 +1207,31 @@ export class CustomersFinanceService {
       customerPhone: c?.phone ?? '',
       amount: d.amount,
       paymentMethod: d.paymentMethod,
-      status: d.status,
+      senderNumber: d.senderNumber || '',
+      status: normalizedStatus,
+      expiresAt: d.expiresAt ? d.expiresAt.toISOString() : null,
+      confirmedAt: d.confirmedAt ? d.confirmedAt.toISOString() : null,
       transactionReference: d.transactionReference,
-      receiptUrl: d.receiptUrl,
+      receiptUrl: d.receiptUrl
+        ? `/api/v1/admin/deposits/${d._id.toString()}/receipt`
+        : null,
+      receiptUploadedAt: d.receiptUploadedAt
+        ? d.receiptUploadedAt.toISOString()
+        : null,
+      receiptHash: d.receiptSha256 ?? undefined,
+      ocrText: d.ocrText ?? null,
+      ocrConfidence: d.ocrConfidence ?? null,
+      ocrStatus: d.ocrStatus ?? null,
       reviewedBy: d.reviewedBy,
       reviewedAt: d.reviewedAt ? d.reviewedAt.toISOString() : null,
+      reviewNote: d.reviewNote ?? null,
       rejectionReason: d.rejectionReason,
       internalNotes: d.internalNotes,
+      walletTransactionId: d.walletTransactionId
+        ? d.walletTransactionId.toString()
+        : null,
+      lateMatch: Boolean(d.lateMatch),
+      statusHistory: d.statusHistory ?? [],
       createdAt: d.createdAt.toISOString(),
     };
   }
@@ -1049,6 +1261,16 @@ export class CustomersFinanceService {
       paymentStatus: o.paymentStatus,
       status: o.status,
       fulfillmentMethod: o.fulfillmentMethod,
+      providerId: o.providerId ? o.providerId.toString() : null,
+      providerSlug: o.providerSlug ?? null,
+      providerOrderId: o.providerOrderId ?? null,
+      providerOrderUuid: o.providerOrderUuid ?? null,
+      providerStatus: o.providerStatus ?? null,
+      lastSyncAt: o.lastSyncAt ? o.lastSyncAt.toISOString() : null,
+      syncAttempts: o.syncAttempts ?? 0,
+      lastProviderResponse: o.lastProviderResponse ?? null,
+      lastProviderError: o.lastProviderError ?? null,
+      replayApi: o.replayApi ?? null,
       notes: o.notes,
       createdAt: o.createdAt.toISOString(),
       updatedAt: o.updatedAt.toISOString(),

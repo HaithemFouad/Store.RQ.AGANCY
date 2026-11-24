@@ -252,6 +252,26 @@ describe('ProviderCatalogSyncService Regression Audit', () => {
     expect(p282.minQuantityTotalEgp).toBe('46.1959');
   });
 
+  it('Test 6: previewProviderProductImport requires explicit profitMode & profitPct (no default 35%)', async () => {
+    const service = createService({
+      providerDoc: {
+        _id: providerId,
+        name: 'top1store',
+        code: 'TOP1STORE',
+        adapterType: 'technorex_compatible',
+        defaultSourceCurrency: 'USD',
+        defaultPricingMode: 'AUTO_FROM_PRODUCT',
+      },
+      productDocs: [],
+    });
+
+    await expect(
+      service.previewProviderProductImport(providerId.toString(), {
+        externalProductId: '15',
+      }),
+    ).rejects.toThrow('حدد نوع وقيمة الربح أولاً.');
+  });
+
   it('Test 4: pricingOverride takes priority over everything and is preserved after syncProviderPrices', async () => {
     const productDoc: Record<string, unknown> = {
       _id: new Types.ObjectId(),
@@ -315,5 +335,116 @@ describe('ProviderCatalogSyncService Regression Audit', () => {
     expect(p293.currency).toBe('EUR');
     expect(p293.pricingType).toBe('CUSTOM');
     expect(p293.pricingStatus).toBe('resolved');
+  });
+
+  it('Test 7: previewProviderProductImport and addProviderProductToStore produce exact same EGP sellPrice (ceil2(totalSellSource * costRatePerUsd) / unitSellEgp)', async () => {
+    const productDoc = {
+      _id: new Types.ObjectId(),
+      externalId: '293',
+      name: 'Karak B',
+      categoryId: 'cat_42',
+      categoryName: 'KARAK CHAT',
+      costPrice: 0.0000150671497,
+      costPriceRaw: '0.0000150671497',
+      currency: 'USD',
+      pricingType: 'QUANTITY_BASED_PRICE',
+      quantityMode: 'fixed_options',
+      minQuantity: 55000,
+      allowedQuantities: [55000, 110000],
+      pricingOverride: null,
+      availability: 'available',
+      params: ['ID'],
+    };
+
+    const providerModel = {
+      findById: jest.fn().mockReturnValue({
+        exec: jest.fn().mockResolvedValue({
+          _id: providerId,
+          name: 'top1store',
+          code: 'TOP1STORE',
+          adapterType: 'technorex_compatible',
+          defaultSourceCurrency: 'USD',
+          defaultPricingMode: 'AUTO_FROM_PRODUCT',
+        }),
+      }),
+    };
+
+    const providerProductModel = {
+      findOne: jest.fn().mockReturnValue({
+        exec: jest.fn().mockResolvedValue(productDoc),
+      }),
+    };
+
+    const mappingModel = {
+      findOne: jest.fn().mockReturnValue({
+        exec: jest.fn().mockResolvedValue(null),
+      }),
+      create: jest.fn().mockResolvedValue({ _id: new Types.ObjectId() }),
+    };
+
+    let createdStoreProduct: Record<string, unknown> | null = null;
+    const storeProductModel = {
+      create: jest.fn().mockImplementation(async (doc: Record<string, unknown>) => {
+        createdStoreProduct = { _id: new Types.ObjectId(), ...doc };
+        return createdStoreProduct;
+      }),
+    };
+
+    const connection = {
+      collection: jest.fn().mockImplementation((name: string) => ({
+        findOne: jest.fn().mockResolvedValue(
+          name === 'cbe_reference_rates'
+            ? { rate: '50.00' }
+            : { ratePerUsd: '50' },
+        ),
+      })),
+    };
+
+    const service = new ProviderCatalogSyncService(
+      providerModel as never,
+      {} as never,
+      providerProductModel as never,
+      mappingModel as never,
+      storeProductModel as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { record: jest.fn().mockResolvedValue(undefined) } as never,
+      connection as never,
+    );
+
+    const preview = await service.previewProviderProductImport(
+      providerId.toString(),
+      {
+        externalProductId: '293',
+        costRatePerUsd: '50.25',
+        profitMode: 'MARKUP',
+        profitPct: 20,
+        quantity: 55000,
+      },
+    );
+
+    const added = await service.addProviderProductToStore(
+      providerId.toString(),
+      {
+        externalProductId: '293',
+        costRatePerUsd: '50.25',
+        profitMode: 'MARKUP',
+        profitMarginPct: 20,
+        quantity: 55000,
+      },
+      { userId: 'admin-1', email: 'admin@test.local', role: 'admin' } as never,
+      {} as never,
+    );
+
+    expect(preview.totalSellEgp).toBe('49.98');
+    expect(createdStoreProduct).not.toBeNull();
+    expect(createdStoreProduct!.sellPrice).toBe(Number(preview.unitSellEgp));
+    expect(createdStoreProduct!.costPrice).toBe(Number(preview.unitCostEgp));
+    expect(createdStoreProduct!.profitMode).toBe(preview.profitMode);
+    expect(createdStoreProduct!.rateSnapshot).toBe(preview.costRatePerUsd);
+    expect((added.storeProduct as Record<string, unknown>).sellPrice).toBe(
+      Number(preview.unitSellEgp),
+    );
   });
 });

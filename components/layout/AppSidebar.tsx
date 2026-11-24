@@ -3,8 +3,14 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { SIDEBAR_NAV_ITEMS } from "@/data/home-data";
+import { googleLoginCustomerApi } from "@/lib/api/customer-auth";
 import { STORE_CONFIG } from "@/lib/config";
+
+const GOOGLE_CLIENT_ID = (
+  process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || ""
+).trim();
 
 interface AppSidebarProps {
   isOpenMobile: boolean;
@@ -18,6 +24,11 @@ export function AppSidebar({
   isOpenDesktop,
 }: AppSidebarProps) {
   const router = useRouter();
+  const googleBtnRef = useRef<HTMLDivElement | null>(null);
+  const googleBusyRef = useRef(false);
+  const [googleReady, setGoogleReady] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
+  const [googleError, setGoogleError] = useState<string | null>(null);
 
   const handleNavClick = (id: string) => {
     if (isOpenMobile) {
@@ -32,16 +43,110 @@ export function AppSidebar({
     );
   };
 
-  /**
-   * Google Authentication Frontend Path:
-   * Bypasses `/register`, `/complete-information`, and `/email-confirmation` and goes directly to `/`.
-   * TODO(BACKEND): Connect real Google OAuth 2.0 authentication here in the backend phase.
-   */
-  const handleGooglePlaceholder = () => {
+  const handleGoogleCredential = useCallback(
+    async (response: { credential?: string }) => {
+      if (!response?.credential) return;
+      if (googleBusyRef.current) return;
+      googleBusyRef.current = true;
+      setGoogleSubmitting(true);
+      setGoogleError(null);
+
+      try {
+        const res = await googleLoginCustomerApi({
+          credential: response.credential,
+          rememberMe: true,
+        });
+        if (isOpenMobile) {
+          onCloseMobile();
+        }
+        const needsProfileCompletion =
+          !res.customer?.phone?.trim() || !res.customer?.countryName?.trim();
+        router.push(
+          needsProfileCompletion ? "/complete-information" : "/home_user"
+        );
+        router.refresh();
+      } catch (err) {
+        setGoogleError(
+          err instanceof Error
+            ? err.message
+            : "تعذر تسجيل الدخول عبر Google، يرجى المحاولة مرة أخرى."
+        );
+      } finally {
+        googleBusyRef.current = false;
+        setGoogleSubmitting(false);
+      }
+    },
+    [isOpenMobile, onCloseMobile, router]
+  );
+
+  useEffect(() => {
+    if (!GOOGLE_CLIENT_ID || typeof window === "undefined") {
+      return;
+    }
+
+    const renderGoogleBtn = () => {
+      const idApi = window.google?.accounts?.id;
+      if (!idApi || !googleBtnRef.current) return false;
+      idApi.initialize({
+        client_id: GOOGLE_CLIENT_ID,
+        callback: (res) => {
+          void handleGoogleCredential(res);
+        },
+        cancel_on_tap_outside: true,
+      });
+      googleBtnRef.current.innerHTML = "";
+      idApi.renderButton(googleBtnRef.current, {
+        theme: "filled_black",
+        size: "large",
+        text: "signin_with",
+        shape: "rectangular",
+        width: 216,
+        locale: "ar",
+      });
+      setGoogleReady(true);
+      return true;
+    };
+
+    if (renderGoogleBtn()) return;
+
+    const existingScript = document.querySelector<HTMLScriptElement>(
+      'script[src="https://accounts.google.com/gsi/client"]'
+    );
+    const onLoad = () => {
+      renderGoogleBtn();
+    };
+    const onError = () => {
+      setGoogleReady(false);
+    };
+
+    if (existingScript) {
+      existingScript.addEventListener("load", onLoad);
+      existingScript.addEventListener("error", onError);
+      return () => {
+        existingScript.removeEventListener("load", onLoad);
+        existingScript.removeEventListener("error", onError);
+      };
+    }
+
+    const script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.async = true;
+    script.defer = true;
+    script.addEventListener("load", onLoad);
+    script.addEventListener("error", onError);
+    document.head.appendChild(script);
+
+    return () => {
+      script.removeEventListener("load", onLoad);
+      script.removeEventListener("error", onError);
+    };
+  }, [handleGoogleCredential]);
+
+  const handleGoogleFallback = () => {
     if (isOpenMobile) {
       onCloseMobile();
     }
-    router.push("/");
+    router.push("/login");
   };
 
   return (
@@ -102,17 +207,62 @@ export function AppSidebar({
             >
               تسجيل الدخول
             </Link>
-            {/* TODO(BACKEND): Connect Google OAuth sign-in provider in future authentication phase */}
-            <button
-              type="button"
-              onClick={handleGooglePlaceholder}
-              className="w-full py-space-sm rounded-lg bg-surface-bright hover:bg-surface-container-highest text-on-surface font-label-md text-label-md flex items-center justify-center gap-space-xs transition-all cursor-pointer"
-            >
-              <span className="material-symbols-outlined text-[18px]">
-                account_circle
-              </span>
-              <span>تسجيل الدخول بواسطة Google</span>
-            </button>
+            <div className="relative w-full">
+              <div
+                className={`relative w-full overflow-hidden rounded-lg ${
+                  googleSubmitting ? "pointer-events-none opacity-60" : ""
+                }`}
+              >
+                <button
+                  type="button"
+                  disabled={googleSubmitting}
+                  onClick={
+                    !GOOGLE_CLIENT_ID || !googleReady
+                      ? handleGoogleFallback
+                      : undefined
+                  }
+                  className="w-full py-space-sm px-3 rounded-lg bg-surface-bright hover:bg-surface-container-highest border border-outline-variant/25 text-on-surface font-label-md text-label-md flex items-center justify-center gap-2.5 transition-all cursor-pointer disabled:opacity-60 shadow-[0_4px_14px_rgba(0,0,0,0.22)]"
+                >
+                  <svg className="w-[18px] h-[18px] flex-shrink-0" viewBox="0 0 24 24">
+                    <path
+                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.8-2.4 3.65v3h3.86c2.26-2.09 3.685-5.17 3.685-9.09z"
+                      fill="#4285F4"
+                    />
+                    <path
+                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.37 24 12 24z"
+                      fill="#34A853"
+                    />
+                    <path
+                      d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.61H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.39l3.98-3.1z"
+                      fill="#FBBC05"
+                    />
+                    <path
+                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.7 0 3.26 2.7 1.29 6.61l3.98 3.1c.95-2.85 3.6-4.96 6.73-4.96z"
+                      fill="#EA4335"
+                    />
+                  </svg>
+                  <span>
+                    {googleSubmitting
+                      ? "جاري تسجيل الدخول..."
+                      : "تسجيل الدخول بواسطة Google"}
+                  </span>
+                </button>
+                {GOOGLE_CLIENT_ID && (
+                  <div
+                    ref={googleBtnRef}
+                    aria-hidden="true"
+                    className={`absolute inset-0 z-10 flex items-center justify-center overflow-hidden opacity-[0.01] ${
+                      googleReady ? "" : "pointer-events-none"
+                    }`}
+                  />
+                )}
+              </div>
+              {googleError && (
+                <p className="mt-2 text-xs text-error text-center leading-relaxed">
+                  {googleError}
+                </p>
+              )}
+            </div>
           </div>
 
           {/* Sidebar Navigation */}

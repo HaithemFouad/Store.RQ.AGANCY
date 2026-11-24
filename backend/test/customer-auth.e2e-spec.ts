@@ -37,7 +37,7 @@ describe('Customer Registration, OTP & Login (e2e)', () => {
   let pendingModel: Model<PendingRegistration>;
   let capturedOtp = '';
   const testEmail = 'customer-auth-e2e@roknrawqan.test';
-  const testUsername = 'cust_e2e_user';
+  const testUsername = 'custe2euser';
 
   beforeAll(async () => {
     process.env.THROTTLE_LIMIT = '1000';
@@ -110,7 +110,7 @@ describe('Customer Registration, OTP & Login (e2e)', () => {
         password: 'TestPass@123',
         countryName: 'مصر',
         phone: '+201001234567',
-        currency: 'USD',
+        currency: 'EGP',
       })
       .expect(200);
 

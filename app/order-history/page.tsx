@@ -7,10 +7,13 @@ import { UserPageLayout } from "@/components/layout/UserPageLayout";
 import { USER_ROUTES } from "@/data/user-data";
 import {
   getCustomerMeApi,
+  resolveCustomerAssetUrl,
   type CustomerProfile,
 } from "@/lib/api/customer-auth";
+import { AUTH_INVALIDATED_EVENT } from "@/lib/api/customer-client";
 import {
   fetchMyOrdersApi,
+  getCustomerOrderStatusAr,
   type CustomerOrderItem,
   type CustomerOrderStatus,
 } from "@/lib/api/customer-orders";
@@ -39,6 +42,7 @@ function mapCustomerToUser(customer: CustomerProfile): DemoUser {
     identityVerification: customer.kycVerified ? "Verified" : "Not verified",
     identityVerificationLabel: customer.kycVerified ? "موثّق" : "غير موثّق",
     apiEnabled: customer.apiEnabled,
+    avatarUrl: resolveCustomerAssetUrl(customer.avatarUrl),
   };
 }
 
@@ -54,16 +58,24 @@ const STATUS_META: Record<
     label: "قيد التنفيذ",
     cls: "bg-primary-container/15 text-primary-container border-primary-container/30",
   },
+  provider_unknown: {
+    label: "قيد التنفيذ",
+    cls: "bg-primary-container/15 text-primary-container border-primary-container/30",
+  },
   pending_review: {
-    label: "بانتظار المراجعة",
+    label: "قيد المراجعة",
+    cls: "bg-secondary/15 text-secondary border-secondary/30",
+  },
+  needs_admin_review: {
+    label: "قيد المراجعة",
     cls: "bg-secondary/15 text-secondary border-secondary/30",
   },
   rejected: {
-    label: "مرفوض",
+    label: "فشل واسترجاع الرصيد",
     cls: "bg-error/15 text-error border-error/30",
   },
   failed: {
-    label: "فشل التنفيذ",
+    label: "فشل واسترجاع الرصيد",
     cls: "bg-error/15 text-error border-error/30",
   },
   cancelled: {
@@ -71,7 +83,7 @@ const STATUS_META: Record<
     cls: "bg-surface-container-high text-on-surface-variant border-surface-container-highest",
   },
   refunded: {
-    label: "مسترد",
+    label: "فشل واسترجاع الرصيد",
     cls: "bg-secondary/15 text-secondary border-secondary/30",
   },
 };

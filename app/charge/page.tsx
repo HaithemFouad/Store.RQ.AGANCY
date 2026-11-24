@@ -3,9 +3,11 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { UserPageLayout } from "@/components/layout/UserPageLayout";
+import { ActiveDepositGuard } from "@/components/wallet/ActiveDepositBlocker";
 import { PaymentMethodsGrid } from "@/components/wallet/PaymentMethodsGrid";
 import {
   getCustomerMeApi,
+  resolveCustomerAssetUrl,
   type CustomerProfile,
 } from "@/lib/api/customer-auth";
 import { fetchCustomerPaymentMethodsApi } from "@/lib/api/customer-payment-methods";
@@ -32,6 +34,7 @@ function mapCustomerToUser(customer: CustomerProfile): DemoUser {
     identityVerification: customer.kycVerified ? "Verified" : "Not verified",
     identityVerificationLabel: customer.kycVerified ? "موثّق" : "غير موثّق",
     apiEnabled: customer.apiEnabled,
+    avatarUrl: resolveCustomerAssetUrl(customer.avatarUrl),
   };
 }
 
@@ -76,11 +79,11 @@ export default function ChargePage() {
       {loading ? (
         <div className="space-y-5 animate-pulse">
           <div className="h-20 rounded-2xl bg-surface-container-low border border-surface-container-highest/40" />
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {[1, 2, 3].map((n) => (
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+            {[1, 2, 3, 4].map((n) => (
               <div
                 key={n}
-                className="h-52 rounded-2xl bg-surface-container-low border border-surface-container-highest/40"
+                className="aspect-square rounded-2xl bg-surface-container-low border border-surface-container-highest/40"
               />
             ))}
           </div>
@@ -103,7 +106,9 @@ export default function ChargePage() {
           </button>
         </div>
       ) : (
-        <PaymentMethodsGrid methods={methods} />
+        <ActiveDepositGuard>
+          <PaymentMethodsGrid methods={methods} />
+        </ActiveDepositGuard>
       )}
     </UserPageLayout>
   );

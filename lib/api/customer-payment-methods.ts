@@ -1,3 +1,4 @@
+import { customerFetch } from "@/lib/api/customer-client";
 import type {
   CustomerPaymentMethod,
   DynamicDepositFieldType,
@@ -188,19 +189,109 @@ export async function fetchCustomerPaymentMethodsApi(): Promise<
     : [];
 }
 
+export type DepositRequestStatus =
+  | "pending"
+  | "under_review"
+  | "confirmed"
+  | "expired"
+  | "cancelled"
+  | "rejected";
+
+export interface CustomerDepositRequest {
+  id: string;
+  depositNumber?: string | null;
+  requestNumber?: string | null;
+  amount: number;
+  paymentMethod: string;
+  senderNumber?: string;
+  status: DepositRequestStatus;
+  expiresAt?: string | null;
+  confirmedAt?: string | null;
+  transactionReference: string;
+  receiptUrl?: string | null;
+  receiptUploadedAt?: string | null;
+  rejectionReason: string | null;
+  internalNotes?: string;
+  ocrStatus?: string;
+  reviewedAt?: string | null;
+  createdAt: string;
+}
+
+export class DepositConflictError extends Error {
+  activeDeposit: CustomerDepositRequest | null;
+
+  constructor(message: string, activeDeposit: CustomerDepositRequest | null) {
+    super(message);
+    this.name = "DepositConflictError";
+    this.activeDeposit = activeDeposit;
+  }
+}
+
+export function resolveBackendApiOrigin(): string {
+  return API_BASE_URL.replace(/\/api\/v1\/?$/, "");
+}
+
+export async function uploadDepositReceiptApi(file: File): Promise<string> {
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const response = await customerFetch(`/deposits/receipt`, {
+    method: "POST",
+    body: formData,
+  });
+
+  if (!response.ok) {
+    let msg = "تعذر رفع صورة الإيصال.";
+    try {
+      const err = (await response.json()) as { message?: string | string[] };
+      if (Array.isArray(err.message) && err.message[0]) {
+        msg = err.message[0];
+      } else if (typeof err.message === "string" && err.message.trim()) {
+        msg = err.message;
+      }
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+
+  const data = (await response.json()) as { receiptUrl?: string };
+  if (!data.receiptUrl) {
+    throw new Error("لم يتم استلام رابط الإيصال من الخادم.");
+  }
+  return data.receiptUrl;
+}
+
 export async function submitCustomerDepositApi(payload: {
   amount: number;
   paymentMethod: string;
+  senderNumber?: string;
   transactionReference?: string;
+  receiptUrl?: string;
   internalNotes?: string;
-}): Promise<{ id: string; status: string }> {
-  const response = await fetch(`${API_BASE_URL}/deposits`, {
+}): Promise<{
+  id: string;
+  depositNumber?: string | null;
+  status: DepositRequestStatus;
+  deposit: CustomerDepositRequest;
+  serverTime: string;
+}> {
+  const response = await customerFetch(`/deposits`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    cache: "no-store",
     body: JSON.stringify(payload),
   });
+
+  if (response.status === 409) {
+    const body = (await response.json().catch(() => ({}))) as {
+      message?: string;
+      activeDeposit?: CustomerDepositRequest | null;
+    };
+    throw new DepositConflictError(
+      body.message || "لديك طلب إيداع نشط بالفعل.",
+      body.activeDeposit ?? null
+    );
+  }
 
   if (!response.ok) {
     let msg = "تعذر إرسال طلب الإيداع.";
@@ -218,17 +309,155 @@ export async function submitCustomerDepositApi(payload: {
   }
 
   const data = (await response.json()) as {
-    deposit: { id: string; status: string };
+    deposit: CustomerDepositRequest;
+    serverTime: string;
   };
-  return data.deposit;
+  return {
+    id: data.deposit.id,
+    depositNumber: data.deposit.depositNumber,
+    status: data.deposit.status,
+    deposit: data.deposit,
+    serverTime: data.serverTime,
+  };
+}
+
+export async function getActiveDepositApi(): Promise<{
+  deposit: CustomerDepositRequest | null;
+  serverTime: string;
+}> {
+  const response = await customerFetch(
+    `/deposits/active`,
+    { method: "GET" },
+    { skipAuthRedirect: true },
+  );
+
+  if (response.status === 401 || response.status === 403) {
+    return { deposit: null, serverTime: new Date().toISOString() };
+  }
+
+  if (!response.ok) {
+    throw new Error("تعذر التحقق من طلبات الإيداع النشطة.");
+  }
+
+  return (await response.json()) as {
+    deposit: CustomerDepositRequest | null;
+    serverTime: string;
+  };
+}
+
+export async function getDepositByIdApi(id: string): Promise<{
+  deposit: CustomerDepositRequest;
+  serverTime: string;
+}> {
+  const response = await customerFetch(
+    `/deposits/${encodeURIComponent(id)}`,
+    { method: "GET" },
+  );
+
+  if (!response.ok) {
+    let msg = "تعذر تحميل بيانات طلب الإيداع.";
+    try {
+      const err = (await response.json()) as { message?: string };
+      if (err.message) msg = err.message;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+
+  return (await response.json()) as {
+    deposit: CustomerDepositRequest;
+    serverTime: string;
+  };
+}
+
+export async function uploadDepositReceiptToRequestApi(
+  id: string,
+  file: File
+): Promise<{
+  deposit: CustomerDepositRequest;
+  serverTime: string;
+}> {
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const response = await customerFetch(
+    `/deposits/${encodeURIComponent(id)}/receipt`,
+    {
+      method: "POST",
+      body: formData,
+    }
+  );
+
+  if (response.status === 409) {
+    const body = (await response.json().catch(() => ({}))) as {
+      message?: string;
+      activeDeposit?: CustomerDepositRequest | null;
+    };
+    throw new DepositConflictError(
+      body.message ||
+        "لديك طلب إيداع نشط بالفعل حاليًا، يرجى التواصل مع الدعم الفني.",
+      body.activeDeposit ?? null
+    );
+  }
+
+  if (!response.ok) {
+    let msg = "تعذر رفع إيصال التحويل.";
+    try {
+      const err = (await response.json()) as { message?: string | string[] };
+      if (Array.isArray(err.message) && err.message[0]) {
+        msg = err.message[0];
+      } else if (typeof err.message === "string" && err.message.trim()) {
+        msg = err.message;
+      }
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+
+  return (await response.json()) as {
+    deposit: CustomerDepositRequest;
+    serverTime: string;
+  };
+}
+
+export async function cancelDepositRequestApi(id: string): Promise<{
+  deposit: CustomerDepositRequest;
+  serverTime: string;
+}> {
+  const response = await customerFetch(
+    `/deposits/${encodeURIComponent(id)}/cancel`,
+    {
+      method: "POST",
+    }
+  );
+
+  if (!response.ok) {
+    let msg = "تعذر إلغاء طلب الإيداع.";
+    try {
+      const err = (await response.json()) as { message?: string };
+      if (err.message) msg = err.message;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+
+  return (await response.json()) as {
+    deposit: CustomerDepositRequest;
+    serverTime: string;
+  };
 }
 
 export interface MyCustomerDeposit {
   id: string;
+  depositNumber?: string | null;
   amount: number;
   paymentMethod: string;
-  status: "pending" | "approved" | "rejected" | "cancelled";
+  status: DepositRequestStatus;
   transactionReference: string;
+  receiptUrl?: string | null;
   rejectionReason: string | null;
   internalNotes?: string;
   reviewedAt?: string | null;
@@ -236,10 +465,8 @@ export interface MyCustomerDeposit {
 }
 
 export async function fetchMyDepositsApi(): Promise<MyCustomerDeposit[]> {
-  const response = await fetch(`${API_BASE_URL}/deposits/my`, {
+  const response = await customerFetch(`/deposits/my`, {
     method: "GET",
-    credentials: "include",
-    cache: "no-store",
   });
 
   if (!response.ok) {

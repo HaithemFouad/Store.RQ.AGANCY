@@ -4,6 +4,7 @@ import type {
   ProductChangeHistoryItem,
   ProviderAdapterDescriptor,
   ProviderExternalProduct,
+  ProviderImportPricingPreview,
   ProviderIntegrationType,
   ProviderProductMapping,
   ProviderStatus,
@@ -304,4 +305,122 @@ export async function fetchProviderChangeHistoryApi(
     history: ProductChangeHistoryItem[];
   }>(`/admin/providers/change-history${qs}`, { method: "GET" });
   return res.history ?? [];
+}
+
+export async function previewProviderProductImportApi(
+  providerId: string,
+  input: {
+    externalProductId: string;
+    costRatePerUsd?: string;
+    profitMode?: "MARKUP" | "MARGIN" | "FIXED_USD";
+    profitPct?: number;
+    minProfitEgp?: string;
+    quantity?: number;
+  }
+): Promise<ProviderImportPricingPreview> {
+  return adminProvidersRequest<ProviderImportPricingPreview>(
+    `/admin/providers/${encodeURIComponent(providerId)}/preview-import`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+export interface ProviderWebhookConfig {
+  providerId: string;
+  slug: string;
+  webhookEnabled: boolean;
+  maskedSecret: string;
+  webhookUrl: string;
+  secretRevealed: boolean;
+}
+
+export interface ProviderWebhookEventItem {
+  id: string;
+  method: string;
+  path: string;
+  query: Record<string, unknown>;
+  headers: Record<string, unknown>;
+  rawBody: string;
+  contentType: string;
+  sourceIp: string;
+  detectedKeys: string[];
+  detectedOrderIds: string[];
+  detectedOrderUuids: string[];
+  processingResult: string;
+  createdAt: string;
+}
+
+export interface ProviderCompatibilityResult {
+  ok: boolean;
+  suggestion: string;
+  checks: Array<{
+    key: "profile" | "products" | "check";
+    label: string;
+    ok: boolean;
+    message: string;
+    details?: Record<string, unknown>;
+  }>;
+}
+
+export async function getProviderWebhookConfigApi(
+  providerId: string,
+  reveal = false
+): Promise<ProviderWebhookConfig> {
+  return adminProvidersRequest<ProviderWebhookConfig>(
+    `/admin/providers/${encodeURIComponent(providerId)}/webhook-config${
+      reveal ? "?reveal=1" : ""
+    }`,
+    { method: "GET" }
+  );
+}
+
+export async function regenerateProviderWebhookSecretApi(
+  providerId: string
+): Promise<{ ok: boolean; maskedSecret: string }> {
+  return adminProvidersRequest<{ ok: boolean; maskedSecret: string }>(
+    `/admin/providers/${encodeURIComponent(providerId)}/webhook/regenerate-secret`,
+    { method: "POST" }
+  );
+}
+
+export async function sendTestWebhookApi(
+  providerId: string
+): Promise<{ ok: boolean; status: number; detail?: string }> {
+  return adminProvidersRequest<{ ok: boolean; status: number; detail?: string }>(
+    `/admin/providers/${encodeURIComponent(providerId)}/webhook/test`,
+    { method: "POST" }
+  );
+}
+
+export async function listProviderWebhookEventsApi(
+  providerId: string
+): Promise<ProviderWebhookEventItem[]> {
+  const res = await adminProvidersRequest<{
+    events: ProviderWebhookEventItem[];
+  }>(`/admin/providers/${encodeURIComponent(providerId)}/webhook-events`, {
+    method: "GET",
+  });
+  return res.events ?? [];
+}
+
+export async function runProviderCompatibilityTestApi(
+  providerId: string
+): Promise<ProviderCompatibilityResult> {
+  return adminProvidersRequest<ProviderCompatibilityResult>(
+    `/admin/providers/${encodeURIComponent(providerId)}/compatibility-test`,
+    { method: "POST" }
+  );
+}
+
+export async function syncAdminOrderNowApi(orderId: string): Promise<{
+  ok: boolean;
+  status: string | null;
+  providerStatus: string | null;
+  lastSyncAt: string | null;
+}> {
+  return adminProvidersRequest(`/admin/orders/${encodeURIComponent(orderId)}/sync-now`, {
+    method: "POST",
+  });
 }

@@ -1,15 +1,25 @@
+import type { Request, Response } from 'express';
+import { extname } from 'node:path';
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
   Param,
   Patch,
   Post,
+  Query,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import {
+  SAFE_TEXT_DEFAULTS,
+  SAFE_TEXT_ERROR_MSG,
+  isValidSafeText,
+} from '../../common/validation/safe-input.constants';
 import { ApiCookieAuth, ApiTags } from '@nestjs/swagger';
-import type { Request } from 'express';
+import { Throttle } from '@nestjs/throttler';
 import {
   type AuthenticatedAdminContext,
   CurrentAdmin,
@@ -19,7 +29,9 @@ import { AdminJwtGuard } from '../../common/guards/admin-jwt.guard';
 import { CsrfGuard } from '../../common/guards/csrf.guard';
 import { PermissionsGuard } from '../../common/guards/permissions.guard';
 import { extractRequestMeta } from '../../common/utils/request-meta.util';
+import { Optional } from '@nestjs/common';
 import { CustomersFinanceService } from './customers-finance.service';
+import { OrderFulfillmentService } from './order-fulfillment.service';
 import {
   AddOrderNoteDto,
   CreateDepositDto,
@@ -35,7 +47,10 @@ import {
 @UseGuards(AdminJwtGuard, CsrfGuard, PermissionsGuard)
 @Controller('admin')
 export class AdminFinanceBridgeController {
-  constructor(private readonly financeService: CustomersFinanceService) {}
+  constructor(
+    private readonly financeService: CustomersFinanceService,
+    @Optional() private readonly fulfillmentService?: OrderFulfillmentService,
+  ) {}
 
   // ---------------- WALLETS ----------------
   @Get('wallets')
@@ -101,15 +116,59 @@ export class AdminFinanceBridgeController {
   // ---------------- DEPOSITS ----------------
   @Get('deposits')
   @RequirePermissions('sub:deposits:requests', 'content:deposits:view')
-  async listDeposits() {
-    const deposits = await this.financeService.listDeposits();
+  async listDeposits(
+    @Query('search') search?: string,
+    @Query('q') q?: string,
+    @Query('status') status?: string,
+  ) {
+    const rawSearch = (search ?? q ?? '').trim();
+    if (
+      rawSearch &&
+      !isValidSafeText(rawSearch, {
+        allow: '#',
+        maxLength: SAFE_TEXT_DEFAULTS.searchMax,
+      })
+    ) {
+      throw new BadRequestException(SAFE_TEXT_ERROR_MSG);
+    }
+    let deposits = await this.financeService.listDeposits(undefined, rawSearch);
+    const cleanStatus = status?.trim().toLowerCase();
+    if (cleanStatus && cleanStatus !== 'all') {
+      deposits = deposits.filter((d) => d.status === cleanStatus);
+    }
     return { deposits };
+  }
+
+  @Get('deposits/:id/receipt')
+  @RequirePermissions('sub:deposits:requests', 'content:deposits:view')
+  async getDepositReceipt(@Param('id') id: string, @Res() res: Response) {
+    const filePath = await this.financeService.getDepositReceiptFilePath(id);
+    const ext = extname(filePath).toLowerCase();
+    const contentType =
+      ext === '.png'
+        ? 'image/png'
+        : ext === '.webp'
+          ? 'image/webp'
+          : ext === '.pdf'
+            ? 'application/pdf'
+            : 'image/jpeg';
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    return res.sendFile(filePath);
   }
 
   @Get('deposits/:id')
   @RequirePermissions('sub:deposits:requests', 'content:deposits:view')
   async getDeposit(@Param('id') id: string) {
     const deposit = await this.financeService.getDepositById(id);
+    return { deposit };
+  }
+
+  @Post('deposits/:id/recheck-ocr')
+  @RequirePermissions('sub:deposits:requests', 'content:deposits:view')
+  async recheckDepositOcr(@Param('id') id: string) {
+    const deposit = await this.financeService.recheckDepositOcr(id);
     return { deposit };
   }
 
@@ -202,6 +261,19 @@ export class AdminFinanceBridgeController {
       admin,
       extractRequestMeta(req),
     );
+  }
+
+  @Post('orders/:id/sync-now')
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @RequirePermissions('content:orders:dispatch', 'content:orders:view')
+  async syncOrderNow(@Param('id') id: string) {
+    const order = await this.fulfillmentService?.syncOrderNow(id);
+    return {
+      ok: Boolean(order),
+      status: order?.status ?? null,
+      providerStatus: order?.providerStatus ?? null,
+      lastSyncAt: order?.lastSyncAt ?? null,
+    };
   }
 
   @Post('orders/:id/notes')

@@ -348,6 +348,12 @@ export const ADMIN_PAGE_PERMISSION_TREE: AdminPageModuleDefinition[] = [
         description: "استعراض ملفات العملاء والموزعين",
       },
       {
+        id: "sub:customers:security_bans",
+        label: "الحظر الأمني",
+        href: "/admin/security-bans",
+        description: "متابعة المحظورين تلقائيًا وفك البند أو البند النهائي",
+      },
+      {
         id: "sub:customers:segments",
         label: "شرائح العملاء (API & تجار الجملة)",
         href: "/admin/customers",

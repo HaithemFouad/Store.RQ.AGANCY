@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   HttpException,
   Injectable,
@@ -252,16 +253,45 @@ export class ProvidersService {
         ? 'active'
         : 'configuration_required');
 
+    const trimmedBaseUrl = dto.baseUrl?.trim() || '';
+    const isLocalLoopback =
+      trimmedBaseUrl.startsWith('http://127.0.0.1') ||
+      trimmedBaseUrl.startsWith('http://localhost');
+    if (
+      dto.integrationType === 'api' &&
+      trimmedBaseUrl &&
+      !trimmedBaseUrl.startsWith('https://') &&
+      !(process.env.NODE_ENV !== 'production' && isLocalLoopback)
+    ) {
+      throw new BadRequestException('رابط المزود (Base URL) يجب أن يبدأ بـ https://');
+    }
+
+    const derivedSlug = (
+      dto.slug ||
+      normalizedCode
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-|-$/g, '')
+    ).trim();
+
     const created = await this.providerModel.create({
       name: dto.name.trim(),
       code: normalizedCode,
-      baseUrl: dto.baseUrl?.trim() || '',
+      slug: derivedSlug,
+      baseUrl: trimmedBaseUrl,
       integrationType: dto.integrationType,
       adapterType:
         dto.adapterType ||
-        (dto.integrationType === 'manual' ? 'manual' : 'custom_rest'),
-      authType: dto.authType || 'bearer',
-      authParamName: dto.authParamName?.trim() || 'Authorization',
+        (dto.integrationType === 'manual' ? 'manual' : 'client-api-v1'),
+      adapterKey:
+        dto.adapterKey?.trim() ||
+        dto.adapterType ||
+        (dto.integrationType === 'manual' ? 'manual' : 'client-api-v1'),
+      authType: dto.authType || 'api-token',
+      authParamName: dto.authParamName?.trim() || 'api-token',
+      ipAllowList: dto.ipAllowList ?? [],
+      lowBalanceThreshold: dto.lowBalanceThreshold ?? 0,
+      rateLimitPerMinute: dto.rateLimitPerMinute ?? 60,
       profileEndpoint: dto.profileEndpoint?.trim() || '',
       productsEndpoint: dto.productsEndpoint?.trim() || '',
       orderEndpoint: dto.orderEndpoint?.trim() || '',

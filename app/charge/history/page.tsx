@@ -4,9 +4,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { UserPageLayout } from "@/components/layout/UserPageLayout";
+import { SafeTextInput } from "@/components/ui/SafeTextInput";
 import { USER_ROUTES } from "@/data/user-data";
 import {
   getCustomerMeApi,
+  resolveCustomerAssetUrl,
   type CustomerProfile,
 } from "@/lib/api/customer-auth";
 import {
@@ -37,6 +39,7 @@ function mapCustomerToUser(customer: CustomerProfile): DemoUser {
     identityVerification: customer.kycVerified ? "Verified" : "Not verified",
     identityVerificationLabel: customer.kycVerified ? "موثّق" : "غير موثّق",
     apiEnabled: customer.apiEnabled,
+    avatarUrl: resolveCustomerAssetUrl(customer.avatarUrl),
   };
 }
 
@@ -44,17 +47,29 @@ const STATUS_META: Record<
   MyCustomerDeposit["status"],
   { label: string; badgeCls: string; bannerText: string }
 > = {
-  approved: {
-    label: "مقبولة",
+  confirmed: {
+    label: "مؤكدة",
     badgeCls: "bg-tertiary/15 text-tertiary border-tertiary/30",
     bannerText: "تم قبول عملية الإيداع وإضافة المبلغ إلى محفظتك بنجاح.",
   },
-  pending: {
+  under_review: {
     label: "قيد المراجعة",
     badgeCls:
       "bg-primary-container/15 text-primary-container border-primary-container/30",
     bannerText:
       "العملية قيد المراجعة والتدقيق المالي، سيتم إضافة الرصيد فور الاعتماد.",
+  },
+  pending: {
+    label: "بانتظار التأكيد",
+    badgeCls:
+      "bg-primary-container/15 text-primary-container border-primary-container/30",
+    bannerText:
+      "الطلب بانتظار تأكيد التحويل أو رفع الإيصال.",
+  },
+  expired: {
+    label: "منتهية المهلة",
+    badgeCls: "bg-amber-500/15 text-amber-400 border-amber-400/30",
+    bannerText: "انتهت مهلة الـ 20 دقيقة لهذا الطلب.",
   },
   rejected: {
     label: "مرفوضة",
@@ -118,6 +133,7 @@ export default function ChargeHistoryPage() {
 
   const filteredRecords = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
+    const queryNoHash = query.replace(/^#/, "");
     return deposits.filter((record) => {
       const matchesStatus =
         statusFilter === "all" || record.status === statusFilter;
@@ -125,6 +141,8 @@ export default function ChargeHistoryPage() {
         methodFilter === "all" || record.paymentMethod === methodFilter;
       const matchesQuery =
         !query ||
+        (record.depositNumber &&
+          record.depositNumber.toLowerCase().includes(queryNoHash)) ||
         record.id.toLowerCase().includes(query) ||
         record.paymentMethod.toLowerCase().includes(query) ||
         record.transactionReference.toLowerCase().includes(query);
@@ -135,7 +153,7 @@ export default function ChargeHistoryPage() {
   const approvedTotal = useMemo(
     () =>
       deposits
-        .filter((d) => d.status === "approved")
+        .filter((d) => d.status === "confirmed")
         .reduce((sum, d) => sum + d.amount, 0),
     [deposits]
   );
@@ -263,12 +281,14 @@ export default function ChargeHistoryPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            <input
+            <SafeTextInput
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="ابحث بالمرجع أو وسيلة الدفع..."
-              className="h-10 px-3.5 rounded-xl bg-surface-container border border-surface-container-highest text-xs text-on-surface placeholder:text-outline focus:outline-none focus:border-primary-container"
+              onValueChange={setSearchQuery}
+              allow="#"
+              maxLength={60}
+              placeholder="ابحث برقم الإيداع أو المرجع أو وسيلة الدفع..."
+              className="h-10 w-full px-3.5 rounded-xl bg-surface-container border border-surface-container-highest text-xs text-on-surface placeholder:text-outline focus:outline-none focus:border-primary-container"
             />
             {methodOptions.length > 1 && (
               <select
@@ -423,9 +443,13 @@ export default function ChargeHistoryPage() {
                     </p>
                     <div className="flex flex-wrap gap-4 text-on-surface-variant">
                       <span>
-                        رقم الطلب:{" "}
-                        <strong className="font-mono text-on-surface">
-                          {rec.id}
+                        رقم الإيداع:{" "}
+                        <strong
+                          dir="ltr"
+                          className="font-mono text-on-surface"
+                          title={rec.id}
+                        >
+                          {rec.depositNumber ? `#${rec.depositNumber}` : rec.id}
                         </strong>
                       </span>
                       {rec.transactionReference && (

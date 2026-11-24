@@ -12,6 +12,7 @@ export type ProviderStatus =
 export type ProviderIntegrationType = 'api' | 'manual';
 
 export type ProviderAdapterType =
+  | 'client-api-v1'
   | 'top1store'
   | 'technorex_compatible'
   | 'smm_v2'
@@ -66,16 +67,56 @@ export class ServiceProvider {
   @Prop({
     type: String,
     enum: [
+      'client-api-v1',
       'top1store',
       'technorex_compatible',
       'smm_v2',
       'custom_rest',
       'manual',
     ],
-    default: 'custom_rest',
+    default: 'client-api-v1',
     index: true,
   })
   adapterType!: ProviderAdapterType;
+
+  @Prop({
+    type: String,
+    trim: true,
+    lowercase: true,
+    default: undefined,
+  })
+  slug?: string;
+
+  @Prop({
+    type: String,
+    trim: true,
+    default: 'client-api-v1',
+  })
+  adapterKey?: string;
+
+  @Prop({ type: String, default: undefined, select: false })
+  webhookSecret?: string;
+
+  @Prop({ type: [String], default: [] })
+  ipAllowList!: string[];
+
+  @Prop({ type: Object, default: null })
+  signatureConfig?: Record<string, unknown> | null;
+
+  @Prop({ type: Number, default: 0, min: 0 })
+  lowBalanceThreshold!: number;
+
+  @Prop({ type: Number, default: 60, min: 1, max: 6000 })
+  rateLimitPerMinute!: number;
+
+  @Prop({ type: Object, default: () => ({}) })
+  settings!: Record<string, unknown>;
+
+  @Prop({ type: Date, default: null })
+  backoffUntil?: Date | null;
+
+  @Prop({ type: Number, default: 0, min: 0 })
+  consecutiveFailures!: number;
 
   @Prop({
     type: String,
@@ -199,3 +240,17 @@ export class ServiceProvider {
 export const ServiceProviderSchema =
   SchemaFactory.createForClass(ServiceProvider);
 ServiceProviderSchema.index({ status: 1, adapterType: 1 });
+ServiceProviderSchema.index(
+  { slug: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { slug: { $type: 'string', $gt: '' } },
+  },
+);
+ServiceProviderSchema.index(
+  { webhookSecret: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { webhookSecret: { $type: 'string', $gt: '' } },
+  },
+);
