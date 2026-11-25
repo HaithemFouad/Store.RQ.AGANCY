@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Connection, Model, Types } from 'mongoose';
+import { trustFilter } from '../../common/utils/trusted-filter.util';
 import type { AuthenticatedAdminContext } from '../../common/decorators/current-admin.decorator';
 import {
   areDecimalPricesEqual,
@@ -572,7 +573,12 @@ export class ProviderCatalogSyncService {
     const existingStoreProducts =
       productObjectIds.length > 0
         ? await this.storeProductModel
-            .find({ _id: { $in: productObjectIds }, isArchived: { $ne: true } })
+            .find(
+              trustFilter({
+                _id: { $in: productObjectIds },
+                isArchived: { $ne: true },
+              }),
+            )
             .select('_id')
             .lean()
             .exec()
@@ -597,7 +603,7 @@ export class ProviderCatalogSyncService {
     }
     if (orphanMappingIds.length > 0) {
       await this.mappingModel
-        .deleteMany({ _id: { $in: orphanMappingIds } })
+        .deleteMany(trustFilter({ _id: { $in: orphanMappingIds } }))
         .exec();
     }
 

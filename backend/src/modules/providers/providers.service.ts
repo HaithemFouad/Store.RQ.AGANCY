@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import { trustFilter } from '../../common/utils/trusted-filter.util';
 import type { AuthenticatedAdminContext } from '../../common/decorators/current-admin.decorator';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -364,7 +365,7 @@ export class ProvidersService {
     if (dto.code) {
       const normalizedCode = dto.code.trim().toUpperCase();
       const conflict = await this.providerModel
-        .findOne({ code: normalizedCode, _id: { $ne: provider._id } })
+        .findOne(trustFilter({ code: normalizedCode, _id: { $ne: provider._id } }))
         .exec();
       if (conflict) {
         throw new ConflictException('يوجد مزود خدمة آخر بنفس الكود.');

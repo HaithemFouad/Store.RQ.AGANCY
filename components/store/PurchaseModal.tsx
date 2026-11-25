@@ -28,6 +28,7 @@ import type {
 import {
   convertStoreAmountToCurrency,
   formatDecimalWithCommas,
+  multiplyStoreAmountCeil2,
   STORE_BASE_CURRENCY_SYMBOL,
 } from "@/lib/utils/currency-conversion";
 
@@ -311,15 +312,22 @@ export function PurchaseModal({
   // Amendment B: Compute total in store currency FIRST (ceil2(unitPrice × quantity)),
   // then convert THAT total to the secondary currency using the shared helper.
   const unitPriceStr = String(unitPrice ?? 0);
+  const displayPriceStr = useMemo(
+    () =>
+      quantityField
+        ? multiplyStoreAmountCeil2(unitPriceStr, effectiveQuantity)
+        : unitPriceStr,
+    [quantityField, unitPriceStr, effectiveQuantity]
+  );
 
   const convertedUnitPrice = useMemo(
     () =>
       convertStoreAmountToCurrency(
-        unitPriceStr,
+        displayPriceStr,
         storeRatePerUsd,
         activeSecondaryCurrency
       ),
-    [unitPriceStr, storeRatePerUsd, activeSecondaryCurrency]
+    [displayPriceStr, storeRatePerUsd, activeSecondaryCurrency]
   );
 
   const resolvedImage =
@@ -540,18 +548,15 @@ export function PurchaseModal({
           <div className="pt-2.5 border-t border-surface-container-highest/60 flex items-center justify-between gap-2">
             <div className="space-y-1">
               <span className="text-xs font-bold text-secondary block">
-                {product.pricingType === "single" &&
-                product.openingType !== "server_first"
-                  ? "سعر الوحدة"
-                  : selectedPackage
-                    ? `سعر الباقة (${selectedPackage.name})`
-                    : "السعر الأساسي"}
+                {selectedPackage
+                  ? `سعر الباقة (${selectedPackage.name})`
+                  : "السعر الأساسي"}
               </span>
             </div>
             <div className="text-left shrink-0">
               <div className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-primary-container/20 border border-primary-container/40">
                 <span className="font-bold text-title-sm text-primary-container">
-                  {formatDecimalWithCommas(unitPriceStr)}{" "}
+                  {formatDecimalWithCommas(displayPriceStr)}{" "}
                   {STORE_BASE_CURRENCY_SYMBOL}
                 </span>
               </div>

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { extname } from 'node:path';
+import { extname, join } from 'node:path';
 import { Injectable, Logger } from '@nestjs/common';
 import sharp from 'sharp';
 import { createWorker } from 'tesseract.js';
@@ -23,6 +23,7 @@ export interface DepositOcrResult {
 }
 
 const OCR_TIMEOUT_MS = 25_000;
+const OCR_LANG_PATH = join(process.cwd(), 'tessdata');
 
 @Injectable()
 export class DepositOcrService {
@@ -37,6 +38,7 @@ export class DepositOcrService {
   ): Promise<DepositOcrResult> {
     const startedAt = Date.now();
     const filePath = this.resolveReceiptFilePath(receiptUrl);
+
     if (!filePath) {
       return {
         ocrText: '',
@@ -80,24 +82,37 @@ export class DepositOcrService {
       const origWidth = meta.width ?? 0;
       const origHeight = meta.height ?? 0;
 
-      // Preprocess: grayscale + normalize contrast + upscale small images for better OCR
+      // Preprocess: grayscale + normalize contrast + upscale small images.
       let pipeline = sharp(buffer).grayscale().normalize();
+
       if (origWidth > 0 && origWidth < 1100) {
-        pipeline = pipeline.resize({ width: 1400, withoutEnlargement: false });
+        pipeline = pipeline.resize({
+          width: 1400,
+          withoutEnlargement: false,
+        });
       }
+
       const processedBuffer = await pipeline.png().toBuffer();
 
-      worker = await createWorker(['ara', 'eng']);
+      worker = await createWorker(['ara', 'eng'], 3, {
+        langPath: OCR_LANG_PATH,
+      });
 
       const recognitionPromise = worker.recognize(processedBuffer);
+
       const timeoutPromise = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           reject(new Error('OCR recognition timed out'));
         }, OCR_TIMEOUT_MS);
       });
 
-      const result = await Promise.race([recognitionPromise, timeoutPromise]);
+      const result = await Promise.race([
+        recognitionPromise,
+        timeoutPromise,
+      ]);
+
       const text = (result.data.text || '').trim();
+
       const confidence =
         typeof result.data.confidence === 'number'
           ? Math.round(result.data.confidence * 100) / 100
@@ -114,8 +129,11 @@ export class DepositOcrService {
       };
     } catch (err) {
       this.logger.warn(
-        `OCR extraction failed: ${err instanceof Error ? err.message : 'unknown error'}`,
+        `OCR extraction failed: ${
+          err instanceof Error ? err.message : 'unknown error'
+        }`,
       );
+
       return {
         ocrText: '',
         ocrConfidence: null,
@@ -125,6 +143,7 @@ export class DepositOcrService {
       };
     } finally {
       if (timer) clearTimeout(timer);
+
       if (worker) {
         await worker.terminate().catch(() => undefined);
       }

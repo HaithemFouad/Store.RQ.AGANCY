@@ -10,6 +10,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Cron } from '@nestjs/schedule';
 import { randomBytes } from 'crypto';
 import { Model, Types } from 'mongoose';
+import { trustFilter } from '../../common/utils/trusted-filter.util';
 import type { AuthenticatedAdminContext } from '../../common/decorators/current-admin.decorator';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
 import {
@@ -391,7 +392,13 @@ export class ProviderAdminOpsService {
           const dedupeKey = `low_balance:${p._id.toString()}`;
           const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
           const recent = await this.notificationModel
-            .findOne({ audience: 'admin', dedupeKey, createdAt: { $gte: oneHourAgo } })
+            .findOne(
+              trustFilter({
+                audience: 'admin',
+                dedupeKey,
+                createdAt: { $gte: oneHourAgo },
+              }),
+            )
             .lean()
             .exec();
           if (!recent) {

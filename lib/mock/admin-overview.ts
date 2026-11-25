@@ -148,13 +148,6 @@ export const ADMIN_NAV_ITEMS: AdminNavItem[] = [
     href: "/admin/reports",
     enabled: true,
   },
-  {
-    id: "settings",
-    label: "الإعدادات",
-    icon: "settings",
-    href: "/admin/settings",
-    enabled: false,
-  },
 ];
 
 export interface AdminOverviewKpis {

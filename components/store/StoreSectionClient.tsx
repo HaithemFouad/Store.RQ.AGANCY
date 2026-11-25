@@ -26,11 +26,16 @@ import {
   type PublicStoreSection,
 } from "@/lib/api/storefront";
 import {
+  useActiveDisplayCurrency,
   useDebouncedProductSearch,
   useInfiniteStoreProducts,
   useIntersectionLoadMore,
   useStorefrontSections,
 } from "@/lib/hooks/useStorefrontCatalog";
+import {
+  convertStoreAmountToCurrency,
+  multiplyStoreAmountCeil2,
+} from "@/lib/utils/currency-conversion";
 import type { DemoUser } from "@/types/store";
 
 function formatWalletBalance(balance: number, currency: string): string {
@@ -112,8 +117,17 @@ function computeProductCardPricing(product: PublicStoreProduct): {
     };
   }
 
+  const unitPrice = product.singlePrice?.sellPrice ?? product.sellPrice ?? 0;
+  const qtyField = (product.fields || []).find((f) => f.kind === "quantity");
+  const minQty =
+    typeof qtyField?.min === "number" && qtyField.min > 1 ? qtyField.min : 1;
+  const effectivePrice =
+    minQty > 1
+      ? Number(multiplyStoreAmountCeil2(String(unitPrice), minQty))
+      : unitPrice;
+
   return {
-    price: product.singlePrice?.sellPrice ?? product.sellPrice ?? 0,
+    price: effectivePrice,
     isStartingFrom: false,
     modeBadge:
       product.openingType === "custom" ? "خانات مخصصة" : "شحن مباشر",
@@ -125,19 +139,43 @@ function ProductCard({
   product,
   index,
   sectionIsActive,
+  storeRatePerUsd,
+  customerPrimaryCurrency,
+  activeCurrencies,
   onSelect,
 }: {
   product: PublicStoreProduct;
   index: number;
   sectionIsActive: boolean;
+  storeRatePerUsd: string | null | undefined;
+  customerPrimaryCurrency: string;
+  activeCurrencies: ReturnType<
+    typeof useActiveDisplayCurrency
+  >["activeCurrencies"];
   onSelect: (product: PublicStoreProduct) => void;
 }) {
   const imageUrl =
     resolveStoreAssetUrl(product.banner) || resolveStoreAssetUrl(product.logo);
   const { price, isStartingFrom, modeBadge, ctaLabel } =
     computeProductCardPricing(product);
+  const targetCurrency =
+    customerPrimaryCurrency && customerPrimaryCurrency !== "EGP"
+      ? activeCurrencies.find(
+          (c) => c.code.toUpperCase() === customerPrimaryCurrency.toUpperCase()
+        ) ?? null
+      : null;
+  const converted = targetCurrency
+    ? convertStoreAmountToCurrency(
+        String(price),
+        storeRatePerUsd,
+        targetCurrency
+      )
+    : null;
   const currencyLabel =
     product.currency === "EGP" ? "ج.م" : product.currency || "EGP";
+  const displayPriceText = converted
+    ? converted.displayLine.replace(/^≈\s*/, "").replace(/\s*تقريبي$/, "")
+    : `${Number(price).toLocaleString("en-US")} ${currencyLabel}`;
   const isAvailable =
     sectionIsActive &&
     (product.isPurchasable !== undefined
@@ -229,7 +267,7 @@ function ProductCard({
             <span>
               {isStartingFrom ? "تبدأ من: " : "السعر: "}
               <strong className="text-primary-container">
-                {Number(price).toLocaleString("en-US")} {currencyLabel}
+                {displayPriceText}
               </strong>
             </span>
           </div>
@@ -264,6 +302,11 @@ export function StoreSectionClient({
   const sectionId = initialSection.id;
 
   const [sidebarUser, setSidebarUser] = useState<DemoUser | null>(null);
+  const [customerPrimaryCurrency, setCustomerPrimaryCurrency] =
+    useState<string>("EGP");
+  const { storeRatePerUsd, activeCurrencies } = useActiveDisplayCurrency({
+    isLoggedIn: Boolean(sidebarUser),
+  });
   const [guestMobileOpen, setGuestMobileOpen] = useState(false);
   const [guestDesktopOpen, setGuestDesktopOpen] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
@@ -279,6 +322,9 @@ export function StoreSectionClient({
         const me = await getCustomerMeApi();
         if (active && me) {
           setSidebarUser(mapCustomerToSidebarUser(me.customer));
+          setCustomerPrimaryCurrency(
+            (me.customer.currency || "EGP").trim().toUpperCase()
+          );
         }
       } catch {
         // guest user
@@ -497,6 +543,9 @@ export function StoreSectionClient({
                 product={product}
                 index={index}
                 sectionIsActive={Boolean(activeSection?.isActive)}
+                storeRatePerUsd={storeRatePerUsd}
+                customerPrimaryCurrency={customerPrimaryCurrency}
+                activeCurrencies={activeCurrencies}
                 onSelect={(prod) => {
                   if (prod.openingType === "server_first") {
                     const sectionSlug = encodeURIComponent(

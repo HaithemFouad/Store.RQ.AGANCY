@@ -7,6 +7,9 @@
     "^.+\\.(t|j)s$": "ts-jest"
   },
   "transformIgnorePatterns": [
-    "node_modules/(?!(@nestjs/schedule|@nestjs/cache-manager|cache-manager|@nestjs/event-emitter|eventemitter2))"
+    "node_modules/(?!(@nestjs/schedule|@nestjs/event-emitter|eventemitter2))"
+  ],
+  "setupFilesAfterEnv": [
+    "<rootDir>/jest-sanitize-filter.setup.ts"
   ]
 }

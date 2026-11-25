@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Cron } from '@nestjs/schedule';
 import { Model, Types } from 'mongoose';
+import { trustFilter } from '../../common/utils/trusted-filter.util';
 import { ProviderAdapterRegistry } from '../providers/adapters/provider-adapter.registry';
 import { CredentialsService } from '../providers/credentials.service';
 import {
@@ -68,7 +69,7 @@ export class OrderSyncScheduler {
     for (let i = 0; i < limit; i++) {
       const doc = await this.orderModel
         .findOneAndUpdate(
-          {
+          trustFilter({
             fulfillmentMethod: 'automatic',
             providerId: { $ne: null },
             status: { $in: ['processing', 'provider_unknown'] },
@@ -82,7 +83,7 @@ export class OrderSyncScheduler {
               { $or: [{ nextSyncAt: null }, { nextSyncAt: { $lte: now } }] },
               { $or: [{ lockedUntil: null }, { lockedUntil: { $lte: now } }] },
             ],
-          },
+          }),
           { $set: { lockedUntil: lockUntil } },
           { sort: { nextSyncAt: 1, createdAt: 1 }, new: true },
         )
@@ -147,7 +148,7 @@ export class OrderSyncScheduler {
     if (provider.backoffUntil && provider.backoffUntil.getTime() > now.getTime()) {
       await this.orderModel
         .updateMany(
-          { _id: { $in: orders.map((o) => o._id) } },
+          trustFilter({ _id: { $in: orders.map((o) => o._id) } }),
           { $set: { lockedUntil: null, nextSyncAt: provider.backoffUntil } },
         )
         .exec();
@@ -269,7 +270,7 @@ export class OrderSyncScheduler {
     if (orders.length === 0) return;
     await this.orderModel
       .updateMany(
-        { _id: { $in: orders.map((o) => o._id) } },
+        trustFilter({ _id: { $in: orders.map((o) => o._id) } }),
         { $set: { lockedUntil: null } },
       )
       .exec();
@@ -293,7 +294,7 @@ export class OrderSyncScheduler {
     for (let i = 0; i < limit; i++) {
       const doc = await this.orderModel
         .findOneAndUpdate(
-          {
+          trustFilter({
             fulfillmentMethod: 'automatic',
             status: 'pending_review',
             providerId: { $ne: null },
@@ -302,7 +303,7 @@ export class OrderSyncScheduler {
             lastProviderError: null,
             createdAt: { $lte: cutoff },
             $or: [{ lockedUntil: null }, { lockedUntil: { $lte: now } }],
-          },
+          }),
           { $set: { lockedUntil: lockUntil } },
           { sort: { createdAt: 1 }, new: true },
         )

@@ -18,13 +18,27 @@ async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   const configService = app.get(ConfigService);
 
-  const uploadsRoot = join(process.cwd(), 'uploads');
-  for (const sub of ['avatars', 'banners', 'products', 'receipts']) {
-    const dir = join(uploadsRoot, sub);
-    if (!existsSync(dir)) {
-      mkdirSync(dir, { recursive: true });
-    }
+ 
+const uploadsRoot = join(process.cwd(), 'uploads');
+
+for (const sub of ['avatars', 'banners', 'products', 'receipts']) {
+  const dir = join(uploadsRoot, sub);
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true });
   }
+}
+
+// Private receipt storage
+const privateReceiptsRoot = join(
+  process.cwd(),
+  'storage',
+  'receipts',
+);
+
+if (!existsSync(privateReceiptsRoot)) {
+  mkdirSync(privateReceiptsRoot, { recursive: true });
+}
+
 
   app.setGlobalPrefix('api/v1');
   app.use(
@@ -98,7 +112,7 @@ async function bootstrap() {
   }
 
   const port = configService.get<number>('port') || 4000;
-  await app.listen(port);
+  await app.listen(port, '0.0.0.0');
   logger.log(`Backend running on http://localhost:${port}/api/v1`);
 }
 

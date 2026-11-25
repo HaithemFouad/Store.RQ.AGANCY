@@ -23,6 +23,7 @@ import {
   resolveClientIpInfo,
 } from '../../common/security/security-policy.config';
 import { decryptApiToken } from '../../common/utils/token-crypto.util';
+import { trustFilter } from '../../common/utils/trusted-filter.util';
 import { OrderFulfillmentService } from '../customers/order-fulfillment.service';
 import {
   CustomerOrder,
@@ -200,11 +201,13 @@ export class ProviderWebhooksController {
         }
 
         const matchedOrders = await this.orderModel
-          .find({
-            providerId: provider._id,
-            status: { $in: ['processing', 'provider_unknown'] },
-            $or: orConditions,
-          })
+          .find(
+            trustFilter({
+              providerId: provider._id,
+              status: { $in: ['processing', 'provider_unknown'] },
+              $or: orConditions,
+            }),
+          )
           .limit(20)
           .exec();
 

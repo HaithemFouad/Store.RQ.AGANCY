@@ -61,17 +61,6 @@ export function AppHeader({
             </span>
           </button>
 
-          <button
-            type="button"
-            aria-label="تغيير اللغة"
-            className="flex items-center gap-space-xs cursor-pointer p-space-xs rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors"
-          >
-            <span className="material-symbols-outlined text-[20px]">
-              language
-            </span>
-            <span className="font-label-md text-label-md">AR</span>
-          </button>
-
           <CurrencySelectorPill isLoggedIn={Boolean(user)} />
 
           {user ? (

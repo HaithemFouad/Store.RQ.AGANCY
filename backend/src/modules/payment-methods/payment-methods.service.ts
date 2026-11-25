@@ -8,6 +8,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { randomUUID } from 'crypto';
 import * as fs from 'fs/promises';
 import { Model, Types } from 'mongoose';
+import { trustFilter } from '../../common/utils/trusted-filter.util';
 import * as path from 'path';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import {
@@ -272,7 +273,7 @@ export class PaymentMethodsService {
       const normalizedCode = dto.code.trim().toLowerCase();
       if (normalizedCode !== doc.code) {
         const dup = await this.paymentMethodModel
-          .findOne({ code: normalizedCode, _id: { $ne: doc._id } })
+          .findOne(trustFilter({ code: normalizedCode, _id: { $ne: doc._id } }))
           .exec();
         if (dup) {
           throw new ConflictException('كود وسيلة الدفع مستخدم بالفعل.');

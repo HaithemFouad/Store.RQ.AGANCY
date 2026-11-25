@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { createCipheriv, createDecipheriv, randomBytes } from 'crypto';
 import { Model, Types } from 'mongoose';
+import { trustFilter } from '../../common/utils/trusted-filter.util';
 import {
   ProviderCredential,
   ProviderCredentialDocument,
@@ -219,7 +220,7 @@ export class CredentialsService {
     if (providerIds.length === 0) return map;
 
     const records = await this.credentialModel
-      .find({ providerId: { $in: providerIds } })
+      .find(trustFilter({ providerId: { $in: providerIds } }))
       .exec();
 
     for (const rec of records) {

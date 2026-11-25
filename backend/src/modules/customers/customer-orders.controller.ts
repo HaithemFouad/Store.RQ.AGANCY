@@ -28,6 +28,7 @@ import {
 } from 'class-validator';
 import type { Request, Response } from 'express';
 import { Model, Types } from 'mongoose';
+import { trustFilter } from '../../common/utils/trusted-filter.util';
 import { CUSTOMER_ACCESS_COOKIE } from '../customer-auth/customer-auth.service';
 import {
   OrderEventsService,
@@ -153,11 +154,13 @@ export class CustomerOrdersController {
     const { customerId } = await this.authenticateCustomer(req);
 
     const docs = await this.orderModel
-      .find({
-        customerId,
-        paymentStatus: { $ne: 'unpaid' },
-        lastProviderError: { $ne: 'orphan_unpaid_cancelled' },
-      })
+      .find(
+        trustFilter({
+          customerId,
+          paymentStatus: { $ne: 'unpaid' },
+          lastProviderError: { $ne: 'orphan_unpaid_cancelled' },
+        }),
+      )
       .sort({ createdAt: -1 })
       .limit(100)
       .lean()
@@ -196,12 +199,14 @@ export class CustomerOrdersController {
       throw new NotFoundException('الطلب غير موجود.');
     }
     const o = await this.orderModel
-      .findOne({
-        _id: new Types.ObjectId(id),
-        customerId,
-        paymentStatus: { $ne: 'unpaid' },
-        lastProviderError: { $ne: 'orphan_unpaid_cancelled' },
-      })
+      .findOne(
+        trustFilter({
+          _id: new Types.ObjectId(id),
+          customerId,
+          paymentStatus: { $ne: 'unpaid' },
+          lastProviderError: { $ne: 'orphan_unpaid_cancelled' },
+        }),
+      )
       .lean()
       .exec();
     if (!o) {
@@ -273,12 +278,14 @@ export class CustomerOrdersController {
     }
 
     const order = await this.orderModel
-      .findOne({
-        _id: new Types.ObjectId(id),
-        customerId: auth.customerId,
-        paymentStatus: { $ne: 'unpaid' },
-        lastProviderError: { $ne: 'orphan_unpaid_cancelled' },
-      })
+      .findOne(
+        trustFilter({
+          _id: new Types.ObjectId(id),
+          customerId: auth.customerId,
+          paymentStatus: { $ne: 'unpaid' },
+          lastProviderError: { $ne: 'orphan_unpaid_cancelled' },
+        }),
+      )
       .lean()
       .exec();
     if (!order) {

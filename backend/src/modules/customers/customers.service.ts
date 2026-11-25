@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { createHash, randomBytes } from 'crypto';
 import { Model, Types } from 'mongoose';
+import { trustFilter } from '../../common/utils/trusted-filter.util';
 import { encryptApiToken } from '../../common/utils/token-crypto.util';
 import type { AuthenticatedAdminContext } from '../../common/decorators/current-admin.decorator';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
@@ -198,12 +199,12 @@ export class CustomersService {
       allOrders,
     ] = await Promise.all([
       this.customerModel
-        .find(filter)
+        .find(trustFilter(filter))
         .sort(sort)
         .skip(skip)
         .limit(limit)
         .exec(),
-      this.customerModel.countDocuments(filter).exec(),
+      this.customerModel.countDocuments(trustFilter(filter)).exec(),
       this.customerModel.find().exec(),
       this.walletModel.find().exec(),
       this.orderModel.find().exec(),
@@ -390,7 +391,7 @@ export class CustomersService {
     if (dto.email) {
       const normalized = dto.email.trim().toLowerCase();
       const conflict = await this.customerModel
-        .exists({ email: normalized, _id: { $ne: customer._id } })
+        .exists(trustFilter({ email: normalized, _id: { $ne: customer._id } }))
         .exec();
       if (conflict) {
         throw new ConflictException('البريد الإلكتروني مستخدم لعميل آخر.');

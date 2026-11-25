@@ -8,6 +8,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { randomUUID } from 'crypto';
 import { type ClientSession, Connection, Model, Types } from 'mongoose';
+import { trustFilter } from '../../common/utils/trusted-filter.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import {
   ProviderAdapterError,
@@ -150,11 +151,13 @@ export class OrderFulfillmentService {
     const dedupeKey = `provider_alert:${provider._id.toString()}:${code}`;
     const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000);
     const recent = await this.notificationModel
-      .findOne({
-        audience: 'admin',
-        dedupeKey,
-        createdAt: { $gte: fiveMinAgo },
-      })
+      .findOne(
+        trustFilter({
+          audience: 'admin',
+          dedupeKey,
+          createdAt: { $gte: fiveMinAgo },
+        }),
+      )
       .lean()
       .exec();
     if (recent) return;
@@ -262,7 +265,13 @@ export class OrderFulfillmentService {
     }
 
     if (balanceNum === null) return true;
-    return balanceNum >= Math.max(0, requiredCost);
+    const sufficient = balanceNum >= Math.max(0, requiredCost);
+    if (!sufficient) {
+      this.logger.warn(
+        `Provider ${provider.code} insufficient balance: balance=${balanceNum}, required=${requiredCost}`,
+      );
+    }
+    return sufficient;
   }
 
   private async creditRefundIdempotently(
@@ -625,7 +634,10 @@ export class OrderFulfillmentService {
     if (isUnknown) {
       const updated = await this.orderModel
         .findOneAndUpdate(
-          { _id: order._id, status: { $in: ['pending_review', 'processing', 'provider_unknown'] } },
+          trustFilter({
+            _id: order._id,
+            status: { $in: ['pending_review', 'processing', 'provider_unknown'] },
+          }),
           {
             $set: {
               status: 'provider_unknown',
@@ -667,7 +679,10 @@ export class OrderFulfillmentService {
 
       return this.orderModel
         .findOneAndUpdate(
-          { _id: order._id, status: { $in: ['pending_review', 'processing'] } },
+          trustFilter({
+            _id: order._id,
+            status: { $in: ['pending_review', 'processing'] },
+          }),
           {
             $set: {
               status: 'processing',
@@ -716,7 +731,10 @@ export class OrderFulfillmentService {
 
       const updated = await this.orderModel
         .findOneAndUpdate(
-          { _id: order._id, status: { $in: ['pending_review', 'processing'] } },
+          trustFilter({
+            _id: order._id,
+            status: { $in: ['pending_review', 'processing'] },
+          }),
           {
             $set: {
               status: 'pending_review',
@@ -754,7 +772,10 @@ export class OrderFulfillmentService {
       );
       return this.orderModel
         .findOneAndUpdate(
-          { _id: order._id, status: { $in: ['pending_review', 'processing', 'provider_unknown'] } },
+          trustFilter({
+            _id: order._id,
+            status: { $in: ['pending_review', 'processing', 'provider_unknown'] },
+          }),
           {
             $set: {
               status: 'failed',
@@ -863,11 +884,49 @@ export class OrderFulfillmentService {
       .filter(Boolean)
       .join(' - ');
 
+    const customer = await this.customerModel.findById(input.customerId).exec();
+    if (!customer || customer.status !== 'active') {
+      throw new BadRequestException('الحساب غير مؤهل لإتمام الطلب.');
+    }
+
+    const finalPrice = Number((effectiveSellPrice * qty).toFixed(4));
+    if (finalPrice > 0) {
+      const walletPrecheck = await this.walletModel
+        .findOne({ customerId: customer._id })
+        .select('balance')
+        .lean()
+        .exec();
+      if (!walletPrecheck || walletPrecheck.balance <= 0 || walletPrecheck.balance < finalPrice) {
+        throw new BadRequestException(
+          'رصيدك الحالي غير كافي، الرجاء إعادة إضافة رصيد ثم المحاولة مرة أخرى.',
+        );
+      }
+    }
+
     if (provider) {
-      const estimatedCost = effectiveCostPrice * qty;
+      let requiredProviderCost = effectiveCostPrice * qty;
+      if (
+        (provider.defaultSourceCurrency || 'USD').toUpperCase() === 'USD' &&
+        (product.currency || 'EGP').toUpperCase() === 'EGP'
+      ) {
+        const mapping = await this.mappingModel
+          .findOne({
+            productId: product._id.toString(),
+            providerId: provider._id,
+          })
+          .select('exchangeRateUsed rateSnapshot')
+          .lean()
+          .exec();
+        const rate = Number(
+          mapping?.exchangeRateUsed ?? mapping?.rateSnapshot ?? 0,
+        );
+        if (Number.isFinite(rate) && rate > 0) {
+          requiredProviderCost = requiredProviderCost / rate;
+        }
+      }
       const hasBalance = await this.checkProviderSufficientBalance(
         provider,
-        estimatedCost,
+        requiredProviderCost,
       );
       if (!hasBalance) {
         throw new BadRequestException(
@@ -876,12 +935,6 @@ export class OrderFulfillmentService {
       }
     }
 
-    const customer = await this.customerModel.findById(input.customerId).exec();
-    if (!customer || customer.status !== 'active') {
-      throw new BadRequestException('الحساب غير مؤهل لإتمام الطلب.');
-    }
-
-    const finalPrice = Number((effectiveSellPrice * qty).toFixed(4));
     const orderNumber = `ORD-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
     const providerOrderUuid = randomUUID();
     const now = new Date();
@@ -956,21 +1009,21 @@ export class OrderFulfillmentService {
             .exec();
           if (!wallet || wallet.balance < finalPrice) {
             throw new BadRequestException(
-              'الرصيد غير كافي، الرجاء إعادة تعبئة الرصيد الخاص بك والمحاولة مرة أخرى.',
+              'رصيدك الحالي غير كافي، الرجاء إعادة إضافة رصيد ثم المحاولة مرة أخرى.',
             );
           }
           const before = wallet.balance;
           const after = Number((before - finalPrice).toFixed(4));
           const debited = await this.walletModel
             .findOneAndUpdate(
-              { _id: wallet._id, balance: { $gte: finalPrice } },
+              trustFilter({ _id: wallet._id, balance: { $gte: finalPrice } }),
               { $inc: { balance: -finalPrice, totalSpent: finalPrice } },
               { new: true, session: session ?? undefined },
             )
             .exec();
           if (!debited) {
             throw new BadRequestException(
-              'الرصيد غير كافي، الرجاء إعادة تعبئة الرصيد الخاص بك والمحاولة مرة أخرى.',
+              'رصيدك الحالي غير كافي، الرجاء إعادة إضافة رصيد ثم المحاولة مرة أخرى.',
             );
           }
 
