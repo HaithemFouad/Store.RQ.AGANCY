@@ -335,6 +335,7 @@ describe('Provider Encryption Keys, Admin Ops & Migration Safety', () => {
         ...baseEnv,
         NODE_ENV: 'production',
         PROVIDER_TOKEN_ENCRYPTION_KEY: WEBHOOK_KEY,
+        CORS_ORIGINS: 'https://store.rqagency.com',
       }),
     ).not.toThrow();
 

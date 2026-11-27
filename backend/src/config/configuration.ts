@@ -1,12 +1,13 @@
-export default () => ({
-  nodeEnv: process.env.NODE_ENV || 'development',
-  port: parseInt(process.env.PORT || '4000', 10),
-  mongodbUri:
-    process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/rokon_rawqan_store',
-  corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:3000')
-    .split(',')
-    .map((origin) => origin.trim())
-    .filter(Boolean),
+import { parseAndValidateCorsOrigins } from './env.validation';
+
+export default () => {
+  const nodeEnv = process.env.NODE_ENV || 'development';
+  return {
+    nodeEnv,
+    port: parseInt(process.env.PORT || '4000', 10),
+    mongodbUri:
+      process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/rokon_rawqan_store',
+    corsOrigins: parseAndValidateCorsOrigins(process.env.CORS_ORIGINS, nodeEnv),
   cookies: {
     domain: process.env.COOKIE_DOMAIN?.trim() || undefined,
     secure:
@@ -63,7 +64,8 @@ export default () => ({
       10,
     ),
   },
-  google: {
-    clientId: (process.env.GOOGLE_CLIENT_ID || '').trim(),
-  },
-});
+    google: {
+      clientId: (process.env.GOOGLE_CLIENT_ID || '').trim(),
+    },
+  };
+};

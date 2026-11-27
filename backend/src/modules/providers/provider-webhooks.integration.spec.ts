@@ -1,9 +1,10 @@
-import { ValidationPipe } from '@nestjs/common';
+import { ValidationPipe, type RawBodyRequest } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { MongooseModule, getModelToken } from '@nestjs/mongoose';
 import { Test } from '@nestjs/testing';
-import { text } from 'express';
+import { createHmac } from 'crypto';
+import { text, type Request } from 'express';
 import { existsSync } from 'fs';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import mongoose, { Model, Types } from 'mongoose';
@@ -134,9 +135,17 @@ describe('Phase 5 & 6: Provider Webhooks & Admin Ops (Real MongoDB)', () => {
       ],
     }).compile();
 
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication({ rawBody: true });
     app.setGlobalPrefix('api/v1');
-    app.use(text({ limit: '100kb', type: ['text/plain', 'text/*'] }));
+    app.use(
+      text({
+        limit: '100kb',
+        type: ['text/plain', 'text/*'],
+        verify: (req, _res, buf) => {
+          (req as RawBodyRequest<Request>).rawBody = buf;
+        },
+      }),
+    );
     const middleware = new NoSqlInjectionMiddleware();
     app.use((req: any, res: any, next: any) => middleware.use(req, res, next));
     app.useGlobalPipes(
@@ -358,5 +367,112 @@ describe('Phase 5 & 6: Provider Webhooks & Admin Ops (Real MongoDB)', () => {
     const compat = await adminOpsService.runCompatibilityTest(prov._id.toString());
     expect(compat.ok).toBe(true);
     expect(compat.checks.map((c) => c.key)).toEqual(['profile', 'products', 'check']);
+  });
+
+  it('verifies HMAC signature against exact original rawBody bytes and rejects tampered/invalid/missing rawBody', async () => {
+    const secret = 'dddd4444dddd4444dddd4444dddd4444dddd4444dddd4444dddd4444dddd4444';
+    const prov = await providerModel.create({
+      name: 'RawBodyProvider',
+      code: 'RAW_PROV',
+      slug: 'raw-prov',
+      baseUrl: 'https://api.raw.local',
+      integrationType: 'api',
+      adapterType: 'top1store',
+      adapterKey: 'client-api-v1',
+      webhookEnabled: true,
+      webhookSecret: encryptApiToken(secret, ENC_KEY),
+    });
+
+    const cust = await customerModel.create({
+      customerCode: 'C-RAW1',
+      displayName: 'RawBody Cust',
+      firstName: 'R',
+      lastName: 'C',
+      email: 'raw@example.com',
+      username: 'raw_cust',
+      passwordHash: 'hash',
+      status: 'active',
+    });
+
+    const order = await orderModel.create({
+      orderNumber: 'ORD-RAW-1',
+      customerId: cust._id,
+      customerSnapshot: {
+        customerCode: cust.customerCode,
+        displayName: cust.displayName,
+        email: cust.email,
+        phone: '',
+        tier: '',
+      },
+      productId: 'p1',
+      productName: 'UC',
+      finalPrice: 50,
+      originalPrice: 50,
+      status: 'processing',
+      fulfillmentMethod: 'automatic',
+      providerId: prov._id,
+      providerOrderId: 'ID_RAW_1',
+    });
+
+    // Non-canonical JSON formatting (extra whitespace + unsorted keys)
+    const rawPayload = '{ "z": 1,  "order_id": "ID_RAW_1",   "a": 2 }';
+    const validSig = createHmac('sha256', secret).update(rawPayload).digest('hex');
+
+    // 1. Invalid signature -> signature_invalid, order remains processing
+    const badSigRes = await request(app.getHttpServer())
+      .post(`/api/v1/webhooks/providers/raw-prov/${secret}`)
+      .set('Content-Type', 'application/json')
+      .set('x-webhook-signature', '0'.repeat(64))
+      .send(rawPayload);
+    expect(badSigRes.status).toBe(200);
+
+    // 2. Single-byte change in rawBody with previous signature -> signature_invalid
+    const tamperedPayload = '{ "z": 2,  "order_id": "ID_RAW_1",   "a": 2 }';
+    const tamperedRes = await request(app.getHttpServer())
+      .post(`/api/v1/webhooks/providers/raw-prov/${secret}`)
+      .set('Content-Type', 'application/json')
+      .set('x-webhook-signature', validSig)
+      .send(tamperedPayload);
+    expect(tamperedRes.status).toBe(200);
+
+    const eventsBeforeValid = await webhookEventModel
+      .find({ providerId: prov._id })
+      .sort({ createdAt: 1 })
+      .lean();
+    expect(eventsBeforeValid).toHaveLength(2);
+    expect(eventsBeforeValid[0].processingResult).toBe('signature_invalid');
+    expect(eventsBeforeValid[1].processingResult).toBe('signature_invalid');
+
+    const orderStillProcessing = await orderModel.findById(order._id).lean();
+    expect(orderStillProcessing?.status).toBe('processing');
+
+    // 3. Valid signature computed over exact raw bytes -> synced_orders
+    global.fetch = jest.fn(async () =>
+      new Response(
+        JSON.stringify({
+          status: 'OK',
+          data: [{ order_id: 'ID_RAW_1', status: 'accept', replay_api: 'RAW-OK' }],
+        }),
+        { status: 200 },
+      ),
+    ) as typeof fetch;
+
+    const validRes = await request(app.getHttpServer())
+      .post(`/api/v1/webhooks/providers/raw-prov/${secret}`)
+      .set('Content-Type', 'application/json')
+      .set('x-webhook-signature', `sha256=${validSig}`)
+      .send(rawPayload);
+    expect(validRes.status).toBe(200);
+
+    const updatedOrder = await orderModel.findById(order._id).lean();
+    expect(updatedOrder?.status).toBe('completed');
+    expect(updatedOrder?.replayApi).toBe('RAW-OK');
+
+    // 4. Missing rawBody on POST (unsupported content-type or empty unparsed stream) -> 400 Bad Request
+    const missingRawBodyRes = await request(app.getHttpServer())
+      .post(`/api/v1/webhooks/providers/raw-prov/${secret}`)
+      .set('Content-Type', 'application/octet-stream')
+      .set('x-webhook-signature', validSig);
+    expect(missingRawBodyRes.status).toBe(400);
   });
 });

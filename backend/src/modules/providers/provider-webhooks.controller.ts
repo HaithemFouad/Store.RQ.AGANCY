@@ -1,5 +1,6 @@
 import {
   All,
+  BadRequestException,
   Controller,
   HttpCode,
   HttpStatus,
@@ -10,6 +11,7 @@ import {
   Param,
   Req,
   forwardRef,
+  type RawBodyRequest,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
@@ -121,7 +123,7 @@ export class ProviderWebhooksController {
   async receiveWebhook(
     @Param('providerSlug') providerSlug: string,
     @Param('secret') secret: string,
-    @Req() req: Request,
+    @Req() req: RawBodyRequest<Request>,
   ): Promise<{ ok: true }> {
     const cfg = getSecurityPolicyConfig();
     const ipInfo = resolveClientIpInfo(
@@ -148,12 +150,16 @@ export class ProviderWebhooksController {
       throw new NotFoundException('Not found');
     }
 
-    const rawBodyStr =
-      typeof req.body === 'string'
-        ? req.body.slice(0, 32_768)
-        : req.body && typeof req.body === 'object'
-          ? JSON.stringify(req.body).slice(0, 32_768)
-          : '';
+    const rawBodyBuffer = Buffer.isBuffer(req.rawBody) ? req.rawBody : undefined;
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !rawBodyBuffer) {
+      throw new BadRequestException(
+        'Raw request body is required for webhook verification.',
+      );
+    }
+
+    const rawBodyStr = rawBodyBuffer
+      ? rawBodyBuffer.toString('utf8').slice(0, 32_768)
+      : '';
 
     let detectedKeys: string[] = [];
     let detectedOrderIds: string[] = [];
@@ -183,7 +189,7 @@ export class ProviderWebhooksController {
         adapter.verifyWebhook &&
         !adapter.verifyWebhook(
           req.headers,
-          rawBodyStr,
+          rawBodyBuffer ?? Buffer.alloc(0),
           expectedSecret,
           provider.signatureConfig,
         )

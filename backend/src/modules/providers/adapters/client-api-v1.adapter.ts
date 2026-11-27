@@ -518,7 +518,7 @@ export class ClientApiV1Adapter implements IProviderAdapter {
     if (!sig) return true; // Discovery mode: URL secret already verified
 
     const expected = createHmac('sha256', webhookSecret)
-      .update(typeof rawBody === 'string' ? rawBody : rawBody.toString('utf8'))
+      .update(rawBody)
       .digest('hex');
 
     const cleanSig = sig.replace(/^sha256=/i, '').trim();

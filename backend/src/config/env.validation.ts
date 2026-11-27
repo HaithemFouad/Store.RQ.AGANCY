@@ -63,6 +63,63 @@ class EnvironmentVariables {
   COOKIE_SAME_SITE?: string;
 }
 
+export function parseAndValidateCorsOrigins(
+  raw: string | undefined,
+  nodeEnv: string,
+): string[] {
+  const isProd = nodeEnv === 'production';
+  const trimmedRaw = typeof raw === 'string' ? raw.trim() : '';
+
+  if (!trimmedRaw) {
+    if (isProd) {
+      throw new Error(
+        'CORS_ORIGINS is required in production and must contain at least one valid origin URL.',
+      );
+    }
+    return ['http://localhost:3000'];
+  }
+
+  const origins = trimmedRaw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+
+  if (origins.length === 0) {
+    throw new Error(
+      'CORS_ORIGINS must contain at least one valid origin URL.',
+    );
+  }
+
+  for (const origin of origins) {
+    if (origin === '*' || origin.includes('*')) {
+      throw new Error(
+        'CORS_ORIGINS cannot contain wildcard "*" origins.',
+      );
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(origin);
+    } catch {
+      throw new Error(`Invalid CORS_ORIGINS entry: "${origin}".`);
+    }
+
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(
+        `Invalid CORS_ORIGINS protocol for "${origin}": expected http or https.`,
+      );
+    }
+
+    if (origin !== parsed.origin) {
+      throw new Error(
+        `Invalid CORS_ORIGINS entry "${origin}": must be a pure origin without path, query, or hash.`,
+      );
+    }
+  }
+
+  return origins;
+}
+
 export function validateEnv(config: Record<string, unknown>) {
   const validatedConfig = plainToInstance(EnvironmentVariables, config, {
     enableImplicitConversion: true,
@@ -77,6 +134,17 @@ export function validateEnv(config: Record<string, unknown>) {
       `Environment validation error:\n${errors
         .map((e) => Object.values(e.constraints || {}).join(', '))
         .join('\n')}`,
+    );
+  }
+
+  try {
+    parseAndValidateCorsOrigins(
+      validatedConfig.CORS_ORIGINS,
+      validatedConfig.NODE_ENV || 'development',
+    );
+  } catch (err) {
+    throw new Error(
+      `Environment validation error:\n${err instanceof Error ? err.message : String(err)}`,
     );
   }
 

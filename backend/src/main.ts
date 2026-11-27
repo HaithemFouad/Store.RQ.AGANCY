@@ -1,12 +1,12 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { Logger, ValidationPipe } from '@nestjs/common';
+import { Logger, ValidationPipe, type RawBodyRequest } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
-import { json, text, urlencoded } from 'express';
+import { text, type Request } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
@@ -15,7 +15,9 @@ import { SecurityEventsService } from './common/security/security-events.service
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    rawBody: true,
+  });
   const configService = app.get(ConfigService);
 
  
@@ -57,14 +59,31 @@ if (!existsSync(privateReceiptsRoot)) {
       res.setHeader('X-Content-Type-Options', 'nosniff');
     },
   });
-  app.use(json({ limit: '1mb' }));
-  app.use(urlencoded({ extended: true, limit: '1mb' }));
-  app.use(text({ limit: '100kb', type: ['text/plain', 'text/*'] }));
+  app.useBodyParser('json', { limit: '1mb' });
+  app.useBodyParser('urlencoded', { extended: true, limit: '1mb' });
+  app.use(
+    text({
+      limit: '100kb',
+      type: ['text/plain', 'text/*'],
+      verify: (req, _res, buf) => {
+        (req as RawBodyRequest<Request>).rawBody = buf;
+      },
+    }),
+  );
   app.use(cookieParser());
 
-  const corsOrigins = configService.get<string[]>('corsOrigins') || [
-    'http://localhost:3000',
-  ];
+  const nodeEnv = configService.get<string>('nodeEnv') || 'development';
+  const configuredCorsOrigins = configService.get<string[]>('corsOrigins');
+  const corsOrigins =
+    configuredCorsOrigins && configuredCorsOrigins.length > 0
+      ? configuredCorsOrigins
+      : nodeEnv === 'production'
+        ? (() => {
+            throw new Error(
+              'CORS_ORIGINS must be configured with at least one valid origin in production.',
+            );
+          })()
+        : ['http://localhost:3000'];
 
   app.enableCors({
     origin: (
