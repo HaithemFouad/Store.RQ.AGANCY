@@ -75,9 +75,15 @@ export class ProviderWebhooksController {
     if (!stored) return '';
     if (stored.split('.').length === 3) {
       const key =
+        this.configService.get<string>('security.providerTokenEncryptionKey') ||
         this.configService.get<string>('PROVIDER_TOKEN_ENCRYPTION_KEY') ||
-        this.configService.get<string>('JWT_SECRET') ||
-        'dev-provider-key';
+        '';
+      if (!key.trim()) {
+        this.logger.error(
+          'PROVIDER_TOKEN_ENCRYPTION_KEY is missing; cannot decrypt webhook secret.',
+        );
+        return '';
+      }
       return decryptApiToken(stored, key) || '';
     }
     return stored;

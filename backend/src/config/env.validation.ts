@@ -7,6 +7,7 @@ import {
   Matches,
   Min,
   MinLength,
+  ValidateIf,
   validateSync,
 } from 'class-validator';
 
@@ -36,6 +37,22 @@ class EnvironmentVariables {
       'PROVIDER_ENCRYPTION_KEY must be a valid 64-character hex string (32 bytes for AES-256-GCM).',
   })
   PROVIDER_ENCRYPTION_KEY!: string;
+
+  @ValidateIf(
+    (o: EnvironmentVariables) =>
+      o.NODE_ENV === 'production' ||
+      (typeof o.PROVIDER_TOKEN_ENCRYPTION_KEY === 'string' &&
+        o.PROVIDER_TOKEN_ENCRYPTION_KEY.trim().length > 0),
+  )
+  @IsString({
+    message:
+      'PROVIDER_TOKEN_ENCRYPTION_KEY is required in production and must be a 64-character hex string.',
+  })
+  @Matches(/^[0-9a-fA-F]{64}$/, {
+    message:
+      'PROVIDER_TOKEN_ENCRYPTION_KEY must be a valid 64-character hex string (32 bytes for AES-256-GCM).',
+  })
+  PROVIDER_TOKEN_ENCRYPTION_KEY?: string;
 
   @IsOptional()
   @IsString()

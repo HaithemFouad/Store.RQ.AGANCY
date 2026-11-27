@@ -319,6 +319,12 @@ describe('Phase 5 & 6: Provider Webhooks & Admin Ops (Real MongoDB)', () => {
       webhookEnabled: true,
     });
 
+    await adminOpsService.regenerateWebhookSecret(
+      prov._id.toString(),
+      { id: 'admin-1', email: 'admin@test.local', role: 'super_admin' } as any,
+      { ipAddress: '127.0.0.1', userAgent: 'jest' },
+    );
+
     const masked = await adminOpsService.getWebhookConfig(
       prov._id.toString(),
       false,

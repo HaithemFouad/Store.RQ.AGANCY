@@ -36,6 +36,8 @@ export default () => ({
   },
   security: {
     providerEncryptionKey: process.env.PROVIDER_ENCRYPTION_KEY || '',
+    providerTokenEncryptionKey:
+      process.env.PROVIDER_TOKEN_ENCRYPTION_KEY || '',
     loginMaxFailedAttempts: parseInt(
       process.env.LOGIN_MAX_FAILED_ATTEMPTS || '5',
       10,

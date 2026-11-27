@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  InternalServerErrorException,
   Logger,
   NotFoundException,
   Optional,
@@ -55,11 +56,17 @@ export class ProviderAdminOpsService {
   ) {}
 
   private getEncKey(): string {
-    return (
+    const key = (
+      this.configService.get<string>('security.providerTokenEncryptionKey') ||
       this.configService.get<string>('PROVIDER_TOKEN_ENCRYPTION_KEY') ||
-      this.configService.get<string>('JWT_SECRET') ||
-      'dev-provider-key'
-    );
+      ''
+    ).trim();
+    if (!key) {
+      throw new InternalServerErrorException(
+        'PROVIDER_TOKEN_ENCRYPTION_KEY is not configured.',
+      );
+    }
+    return key;
   }
 
   private async ensureSlugAndSecret(
@@ -76,19 +83,26 @@ export class ProviderAdminOpsService {
       patch.slug = slug;
     }
 
-    let plainSecret = '';
-    if (provider.webhookSecret) {
-      if (provider.webhookSecret.split('.').length === 3) {
-        plainSecret =
-          decryptApiToken(provider.webhookSecret, this.getEncKey()) || '';
-      } else {
-        plainSecret = provider.webhookSecret;
-      }
+    if (!provider.webhookSecret) {
+      throw new InternalServerErrorException(
+        'سر الويب هوك غير مهيأ. يرجى توليد سر جديد عبر إعادة توليد سر الويب هوك.',
+      );
     }
 
-    if (!plainSecret) {
-      plainSecret = randomBytes(32).toString('hex');
-      patch.webhookSecret = encryptApiToken(plainSecret, this.getEncKey());
+    let plainSecret = '';
+    if (provider.webhookSecret.split('.').length === 3) {
+      const decrypted = decryptApiToken(
+        provider.webhookSecret,
+        this.getEncKey(),
+      );
+      if (!decrypted) {
+        throw new InternalServerErrorException(
+          'تعذر فك تشفير سر الويب هوك باستخدام مفتاح التشفير الحالي.',
+        );
+      }
+      plainSecret = decrypted;
+    } else {
+      plainSecret = provider.webhookSecret;
     }
 
     if (Object.keys(patch).length > 0) {
