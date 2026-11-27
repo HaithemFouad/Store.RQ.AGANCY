@@ -19,9 +19,10 @@ import { ApiExcludeEndpoint, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { timingSafeEqual } from 'crypto';
 import type { Request } from 'express';
-import { Model } from 'mongoose';
+import { Model, type Types } from 'mongoose';
 import {
   getSecurityPolicyConfig,
+  isIpInCidr,
   resolveClientIpInfo,
 } from '../../common/security/security-policy.config';
 import { decryptApiToken } from '../../common/utils/token-crypto.util';
@@ -165,6 +166,25 @@ export class ProviderWebhooksController {
     let detectedOrderIds: string[] = [];
     let detectedOrderUuids: string[] = [];
     let processingResult = 'ignored_no_match';
+    let resolvedEventId: string | undefined;
+    let claimedEventId: Types.ObjectId | null = null;
+
+    const normalizeIp = (ip: string): string =>
+      ip.replace(/^::ffff:/, '').trim();
+    const clientIp = normalizeIp(ipInfo.ip);
+    const ipAllowList = Array.isArray(provider.ipAllowList)
+      ? provider.ipAllowList.map((ip) => normalizeIp(ip)).filter(Boolean)
+      : [];
+    const ipAllowListVerified =
+      ipAllowList.length > 0 &&
+      ipAllowList.some((entry) =>
+        entry.includes('/') ? isIpInCidr(clientIp, entry) : entry === clientIp,
+      );
+
+    if (ipAllowList.length > 0 && !ipAllowListVerified) {
+      this.logSuspiciousAttempt(ipInfo.ip, normalizedSlug);
+      throw new NotFoundException('Not found');
+    }
 
     try {
       const combinedPayload = {
@@ -185,21 +205,115 @@ export class ProviderWebhooksController {
       detectedOrderIds = parsed.providerOrderIds;
       detectedOrderUuids = parsed.orderUuids;
 
-      if (
-        adapter.verifyWebhook &&
-        !adapter.verifyWebhook(
-          req.headers,
-          rawBodyBuffer ?? Buffer.alloc(0),
-          expectedSecret,
-          provider.signatureConfig,
-        )
-      ) {
+      const tsHeaderName =
+        typeof provider.signatureConfig?.timestampHeader === 'string'
+          ? provider.signatureConfig.timestampHeader.toLowerCase()
+          : 'x-webhook-timestamp';
+      const rawTimestampHeader =
+        req.headers[tsHeaderName] ??
+        req.headers['x-webhook-timestamp'] ??
+        req.headers['x-timestamp'];
+      const tsHeaderVal = Array.isArray(rawTimestampHeader)
+        ? rawTimestampHeader[0]
+        : rawTimestampHeader;
+      const maxSkewMs =
+        typeof provider.signatureConfig?.maxTimestampAgeSeconds === 'number'
+          ? provider.signatureConfig.maxTimestampAgeSeconds * 1000
+          : 5 * 60 * 1000;
+
+      let timestampRejected = false;
+      if (tsHeaderVal) {
+        const numericTs = Number(tsHeaderVal);
+        const parsedMs = !Number.isNaN(numericTs)
+          ? numericTs < 1e12
+            ? numericTs * 1000
+            : numericTs
+          : Date.parse(tsHeaderVal);
+        if (
+          Number.isNaN(parsedMs) ||
+          Math.abs(Date.now() - parsedMs) > maxSkewMs
+        ) {
+          timestampRejected = true;
+        }
+      }
+
+      const rawEventIdHeader =
+        req.headers['x-webhook-id'] ?? req.headers['x-event-id'];
+      const eventIdHeader = Array.isArray(rawEventIdHeader)
+        ? rawEventIdHeader[0]
+        : rawEventIdHeader;
+      const bodyEventId =
+        typeof (combinedPayload as Record<string, unknown>).event_id ===
+          'string' ||
+        typeof (combinedPayload as Record<string, unknown>).event_id ===
+          'number'
+          ? String((combinedPayload as Record<string, unknown>).event_id)
+          : undefined;
+      resolvedEventId = (eventIdHeader || bodyEventId || '').trim() || undefined;
+
+      const effectiveSignatureConfig = {
+        ...(provider.signatureConfig ?? {}),
+        ipAllowListVerified,
+      };
+
+      const signatureValid = adapter.verifyWebhook
+        ? adapter.verifyWebhook(
+            req.headers,
+            rawBodyBuffer ?? Buffer.alloc(0),
+            expectedSecret,
+            effectiveSignatureConfig,
+          )
+        : adapter.verifyWebhookSignature(
+            req.headers,
+            rawBodyBuffer ?? Buffer.alloc(0),
+            expectedSecret,
+          );
+
+      let duplicateConcurrentEvent = false;
+
+      if (!signatureValid) {
         processingResult = 'signature_invalid';
-      } else if (
-        this.orderModel &&
-        this.fulfillmentService &&
-        (parsed.providerOrderIds.length > 0 || parsed.orderUuids.length > 0)
-      ) {
+      } else if (timestampRejected) {
+        processingResult = 'replay_rejected';
+      } else {
+        if (resolvedEventId) {
+          try {
+            const claimed = await this.webhookEventModel.create({
+              providerId: provider._id,
+              method: req.method,
+              path: `/api/v1/webhooks/providers/${normalizedSlug}/[REDACTED]`,
+              query:
+                req.query && typeof req.query === 'object'
+                  ? (req.query as Record<string, unknown>)
+                  : {},
+              headers: this.sanitizeHeaders(req.headers),
+              rawBody: rawBodyStr,
+              contentType: String(req.headers['content-type'] || ''),
+              sourceIp: clientIp,
+              detectedKeys,
+              detectedOrderIds,
+              detectedOrderUuids,
+              processingResult: 'processing',
+              eventId: resolvedEventId,
+            });
+            claimedEventId = claimed._id;
+          } catch (dupErr: unknown) {
+            const mongoErr = dupErr as { code?: number };
+            if (mongoErr?.code === 11000) {
+              processingResult = 'replay_duplicate';
+              duplicateConcurrentEvent = true;
+            } else {
+              throw dupErr;
+            }
+          }
+        }
+
+        if (
+          !duplicateConcurrentEvent &&
+          this.orderModel &&
+          this.fulfillmentService &&
+          (parsed.providerOrderIds.length > 0 || parsed.orderUuids.length > 0)
+        ) {
         const orConditions: Array<Record<string, unknown>> = [];
         if (parsed.providerOrderIds.length > 0) {
           orConditions.push({
@@ -281,6 +395,7 @@ export class ProviderWebhooksController {
           processingResult = 'synced_orders';
         }
       }
+      }
     } catch (err) {
       processingResult = 'error';
       this.logger.error(
@@ -289,23 +404,29 @@ export class ProviderWebhooksController {
     }
 
     try {
-      await this.webhookEventModel.create({
-        providerId: provider._id,
-        method: req.method,
-        path: `/api/v1/webhooks/providers/${normalizedSlug}/[REDACTED]`,
-        query:
-          req.query && typeof req.query === 'object'
-            ? (req.query as Record<string, unknown>)
-            : {},
-        headers: this.sanitizeHeaders(req.headers),
-        rawBody: rawBodyStr,
-        contentType: String(req.headers['content-type'] || ''),
-        sourceIp: ipInfo.ip,
-        detectedKeys,
-        detectedOrderIds,
-        detectedOrderUuids,
-        processingResult,
-      });
+      if (claimedEventId) {
+        await this.webhookEventModel
+          .updateOne({ _id: claimedEventId }, { $set: { processingResult } })
+          .exec();
+      } else {
+        await this.webhookEventModel.create({
+          providerId: provider._id,
+          method: req.method,
+          path: `/api/v1/webhooks/providers/${normalizedSlug}/[REDACTED]`,
+          query:
+            req.query && typeof req.query === 'object'
+              ? (req.query as Record<string, unknown>)
+              : {},
+          headers: this.sanitizeHeaders(req.headers),
+          rawBody: rawBodyStr,
+          contentType: String(req.headers['content-type'] || ''),
+          sourceIp: clientIp,
+          detectedKeys,
+          detectedOrderIds,
+          detectedOrderUuids,
+          processingResult,
+        });
+      }
     } catch (err) {
       this.logger.error(
         `Failed to persist webhook_event for ${normalizedSlug}: ${err instanceof Error ? err.message : String(err)}`,

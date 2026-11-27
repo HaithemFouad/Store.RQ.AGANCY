@@ -509,21 +509,60 @@ export class ClientApiV1Adapter implements IProviderAdapter {
     signatureConfig?: Record<string, unknown> | null,
   ): boolean {
     if (!webhookSecret) return false;
+
+    const mode =
+      typeof signatureConfig?.mode === 'string'
+        ? signatureConfig.mode
+        : 'hmac';
+
+    if (mode === 'url_secret_and_ip') {
+      // Explicit alternative for providers without HMAC support:
+      // requires both URL secret (verified by controller) AND IP allowlist match.
+      return signatureConfig?.ipAllowListVerified === true;
+    }
+
     const headerName =
       typeof signatureConfig?.headerName === 'string'
         ? signatureConfig.headerName.toLowerCase()
         : 'x-webhook-signature';
     const rawSig = headers[headerName];
     const sig = Array.isArray(rawSig) ? rawSig[0] : rawSig;
-    if (!sig) return true; // Discovery mode: URL secret already verified
+    if (!sig) return false;
+
+    const signedPayloadFormat =
+      typeof signatureConfig?.signedPayloadFormat === 'string'
+        ? signatureConfig.signedPayloadFormat
+        : 'raw_body';
+
+    let payloadToSign: Buffer | string = rawBody;
+    if (signedPayloadFormat === 'timestamp_dot_raw_body') {
+      const tsHeaderName =
+        typeof signatureConfig?.timestampHeader === 'string'
+          ? signatureConfig.timestampHeader.toLowerCase()
+          : 'x-webhook-timestamp';
+      const rawTs = headers[tsHeaderName] ?? headers['x-timestamp'];
+      const tsVal = Array.isArray(rawTs) ? rawTs[0] : rawTs;
+      if (!tsVal || !tsVal.trim()) {
+        return false;
+      }
+      const rawBuf = Buffer.isBuffer(rawBody)
+        ? rawBody
+        : Buffer.from(rawBody, 'utf8');
+      payloadToSign = Buffer.concat([
+        Buffer.from(`${tsVal.trim()}.`, 'utf8'),
+        rawBuf,
+      ]);
+    }
 
     const expected = createHmac('sha256', webhookSecret)
-      .update(rawBody)
+      .update(payloadToSign)
       .digest('hex');
 
     const cleanSig = sig.replace(/^sha256=/i, '').trim();
-    if (cleanSig.length !== expected.length) return false;
-    return timingSafeEqual(Buffer.from(cleanSig), Buffer.from(expected));
+    const bufA = Buffer.from(cleanSig, 'utf8');
+    const bufB = Buffer.from(expected, 'utf8');
+    if (bufA.length !== bufB.length) return false;
+    return timingSafeEqual(bufA, bufB);
   }
 
   parseWebhookEvent(body: unknown): ProviderWebhookEvent {

@@ -9,7 +9,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { Cron } from '@nestjs/schedule';
-import { randomBytes } from 'crypto';
+import { createHmac, randomBytes } from 'crypto';
 import { Model, Types } from 'mongoose';
 import { trustFilter } from '../../common/utils/trusted-filter.util';
 import type { AuthenticatedAdminContext } from '../../common/decorators/current-admin.decorator';
@@ -194,15 +194,24 @@ export class ProviderAdminOpsService {
       throw new BadRequestException('يرجى تفعيل الويب هوك لهذا المزود أولاً.');
     }
 
+    const bodyStr = JSON.stringify({
+      test: true,
+      order_id: 'ID_TEST_PING',
+      status: 'wait',
+      sentAt: new Date().toISOString(),
+    });
+    const plainSecret = cfg.webhookUrl.split('/').pop() || '';
+    const signature = createHmac('sha256', plainSecret)
+      .update(bodyStr)
+      .digest('hex');
+
     const res = await fetch(cfg.webhookUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        test: true,
-        order_id: 'ID_TEST_PING',
-        status: 'wait',
-        sentAt: new Date().toISOString(),
-      }),
+      headers: {
+        'Content-Type': 'application/json',
+        'x-webhook-signature': signature,
+      },
+      body: bodyStr,
     });
 
     const detail = !res.ok ? await res.text().catch(() => '') : undefined;

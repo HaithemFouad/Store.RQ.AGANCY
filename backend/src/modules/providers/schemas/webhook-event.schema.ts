@@ -49,11 +49,21 @@ export class WebhookEvent {
   @Prop({ type: String, default: 'ignored_no_match' })
   processingResult!: string;
 
+  @Prop({ type: String, default: undefined })
+  eventId?: string;
+
   createdAt!: Date;
 }
 
 export const WebhookEventSchema = SchemaFactory.createForClass(WebhookEvent);
 WebhookEventSchema.index({ providerId: 1, createdAt: -1 });
+WebhookEventSchema.index(
+  { providerId: 1, eventId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { eventId: { $type: 'string' } },
+  },
+);
 WebhookEventSchema.index(
   { createdAt: 1 },
   { expireAfterSeconds: 30 * 24 * 60 * 60 },

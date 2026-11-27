@@ -127,13 +127,14 @@ describe('CbeRateSource', () => {
   it('fetches immediately on onModuleInit, accepts first rate without previousRate, and stores rate_type from API response', async () => {
     process.env.CBE_RATE_API_URL = 'https://allratestoday.com';
     process.env.CBE_RATE_API_KEY = 'secret-test-api-key-123';
+    const todayDate = new Date().toISOString().slice(0, 10);
 
     const fetchMock = jest.fn().mockResolvedValue({
       ok: true,
       status: 200,
       json: jest.fn().mockResolvedValue({
         rate: '50.25',
-        rate_date: '2026-11-22',
+        rate_date: todayDate,
         rate_type: 'sell',
       }),
     });
@@ -161,7 +162,7 @@ describe('CbeRateSource', () => {
 
     expect(getStored()).toMatchObject({
       rate: '50.25',
-      rateDate: '2026-11-22',
+      rateDate: todayDate,
       rateType: 'sell',
       source: 'AllRatesToday (CBE)',
       status: 'ok',
