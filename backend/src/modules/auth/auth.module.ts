@@ -13,7 +13,7 @@ import { AuthService } from './auth.service';
   imports: [
     JwtModule.register({}),
     forwardRef(() => AdminsModule),
-    RolesModule,
+    forwardRef(() => RolesModule),
     AuditLogsModule,
   ],
   controllers: [AuthController],

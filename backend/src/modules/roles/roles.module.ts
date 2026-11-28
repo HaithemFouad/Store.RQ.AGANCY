@@ -14,7 +14,7 @@ import { Role, RoleSchema } from './schemas/role.schema';
       { name: Role.name, schema: RoleSchema },
       { name: Admin.name, schema: AdminSchema },
     ]),
-    AdminsModule,
+    forwardRef(() => AdminsModule),
     AuditLogsModule,
     forwardRef(() => AuthModule),
   ],
