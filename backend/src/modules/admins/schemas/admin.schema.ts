@@ -42,6 +42,9 @@ export class Admin {
   })
   status!: AdminAccountStatus;
 
+  @Prop({ type: String, default: '', trim: true })
+  notes?: string;
+
   @Prop({ type: Boolean, default: false })
   isTwoFactorEnabled!: boolean;
 

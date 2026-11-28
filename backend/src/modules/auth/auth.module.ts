@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { forwardRef, Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { AdminJwtGuard } from '../../common/guards/admin-jwt.guard';
 import { CsrfGuard } from '../../common/guards/csrf.guard';
@@ -12,7 +12,7 @@ import { AuthService } from './auth.service';
 @Module({
   imports: [
     JwtModule.register({}),
-    AdminsModule,
+    forwardRef(() => AdminsModule),
     RolesModule,
     AuditLogsModule,
   ],

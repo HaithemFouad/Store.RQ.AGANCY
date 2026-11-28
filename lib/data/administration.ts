@@ -12,6 +12,13 @@ import {
   updateAdminRoleApi,
   updateAdminRoleStatusApi,
 } from "@/lib/api/admin-roles";
+import {
+  createAdminUserApi,
+  deleteAdminUserApi,
+  fetchAdminUsersApi,
+  updateAdminUserApi,
+  updateAdminUserStatusApi,
+} from "@/lib/api/admin-users";
 
 export type AdminStatus = "active" | "inactive" | "suspended";
 
@@ -510,8 +517,12 @@ export function hydrateAdministrationFromStorage(): void {
 }
 
 export async function syncAdministrationFromBackend(): Promise<void> {
-  const roles = await fetchAdminRolesApi();
+  const [roles, users] = await Promise.all([
+    fetchAdminRolesApi(),
+    fetchAdminUsersApi(),
+  ]);
   rolesState = roles;
+  adminUsersState = users;
 }
 
 export function getRoles(): AdminRole[] {
@@ -566,7 +577,7 @@ export function getRoleBlockedModules(roleId: string): string[] {
 }
 
 export async function saveAdminUserAccount(
-  _input: {
+  input: {
     name: string;
     email: string;
     roleId: string;
@@ -574,19 +585,53 @@ export async function saveAdminUserAccount(
     notes?: string;
     password?: string;
   },
-  _existingId?: string
+  existingId?: string
 ): Promise<AdminUser> {
-  throw new Error(
-    "إدارة حسابات المشرفين تتم عبر الخادم (Backend API) فقط ولا يُسمح بإنشاء حسابات محلياً."
-  );
+  if (existingId) {
+    const updated = await updateAdminUserApi(existingId, {
+      name: input.name.trim(),
+      email: input.email.trim(),
+      roleId: input.roleId,
+      status: input.status,
+      notes: input.notes?.trim() ?? "",
+      ...(input.password?.trim() ? { password: input.password.trim() } : {}),
+    });
+    adminUsersState = adminUsersState.map((u) =>
+      u.id === existingId ? updated : u
+    );
+    return updated;
+  }
+
+  const password = input.password?.trim() || "";
+  if (password.length < 8) {
+    throw new Error("يجب أن تتكون كلمة المرور من 8 أحرف على الأقل.");
+  }
+
+  const created = await createAdminUserApi({
+    name: input.name.trim(),
+    email: input.email.trim(),
+    password,
+    roleId: input.roleId,
+    status: input.status,
+    notes: input.notes?.trim() || undefined,
+  });
+  adminUsersState = [created, ...adminUsersState];
+  return created;
 }
 
-export function setAdminStatus(_id: string, _status: AdminStatus): boolean {
-  throw new Error("تعديل حالة المشرفين يتم عبر الخادم (Backend API) فقط.");
+export async function setAdminStatus(
+  id: string,
+  status: AdminStatus
+): Promise<boolean> {
+  const updated = await updateAdminUserStatusApi(id, status);
+  adminUsersState = adminUsersState.map((u) => (u.id === id ? updated : u));
+  return true;
 }
 
-export function deleteAdminUser(_id: string): boolean {
-  throw new Error("حذف حسابات المشرفين يتم عبر الخادم (Backend API) فقط.");
+export async function deleteAdminUser(id: string): Promise<boolean> {
+  await deleteAdminUserApi(id);
+  adminUsersState = adminUsersState.filter((u) => u.id !== id);
+  return true;
 }
 
 export async function saveRole(

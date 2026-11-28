@@ -876,10 +876,10 @@ export function AdministrationPage({ kind }: { kind: Kind }) {
     });
   }, [activeKind, query, resultFilter, users, roles, audit]);
 
-  const handleDeleteUser = (u: AdminUser) => {
+  const handleDeleteUser = async (u: AdminUser) => {
     if (!window.confirm(`هل تريد حذف المستخدم الإداري "${u.name}"؟`)) return;
     try {
-      deleteAdminUser(u.id);
+      await deleteAdminUser(u.id);
       notify("success", "تم حذف المستخدم الإداري");
       setTick((x) => x + 1);
     } catch (err) {
@@ -887,10 +887,10 @@ export function AdministrationPage({ kind }: { kind: Kind }) {
     }
   };
 
-  const handleToggleUserStatus = (u: AdminUser) => {
+  const handleToggleUserStatus = async (u: AdminUser) => {
     try {
       const next: AdminStatus = u.status === "active" ? "suspended" : "active";
-      setAdminStatus(u.id, next);
+      await setAdminStatus(u.id, next);
       notify(
         "success",
         next === "active"
