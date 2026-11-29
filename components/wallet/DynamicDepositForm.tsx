@@ -275,12 +275,14 @@ export function DynamicDepositForm({ method }: DynamicDepositFormProps) {
         amount: calc.creditedStoreBalance,
         paymentMethod: method.name,
         senderNumber: senderVal || undefined,
-        transactionReference: refVal !== "—" ? refVal : "",
+        transactionReference:
+          refVal !== "—" && refVal.trim() ? refVal.trim() : undefined,
         receiptUrl: uploadedReceiptUrl,
         internalNotes:
-          typeof fieldValues.client_notes === "string"
-            ? fieldValues.client_notes
-            : "",
+          typeof fieldValues.client_notes === "string" &&
+          fieldValues.client_notes.trim()
+            ? fieldValues.client_notes.trim()
+            : undefined,
       });
       serverDepositId = apiRes.id;
       serverDepositNumber = apiRes.depositNumber ?? null;

@@ -25,7 +25,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsNotEmpty,
   IsNumber,
@@ -67,30 +67,37 @@ import {
 
 const EGYPTIAN_MOBILE_REGEX = /^01[0125]\d{8}$/;
 
+const emptyToUndefined = ({ value }: { value: unknown }) =>
+  typeof value === 'string' && value.trim() === '' ? undefined : value;
+
 export class SubmitCustomerDepositDto {
   @Type(() => Number)
   @IsNumber({}, { message: 'المبلغ يجب أن يكون رقماً.' })
   @IsPositive({ message: 'المبلغ يجب أن يكون أكبر من صفر.' })
   amount!: number;
 
-  @SafeText({ maxLength: 80 })
+  @SafeText({ allow: '()-/_.:', maxLength: 80 })
   @IsNotEmpty({ message: 'وسيلة الدفع مطلوبة.' })
   paymentMethod!: string;
 
   @IsOptional()
+  @Transform(emptyToUndefined)
   @SafeText({ allow: '+@._-', maxLength: 60 })
   senderNumber?: string;
 
   @IsOptional()
-  @SafeText({ allow: '-_', maxLength: 80 })
+  @Transform(emptyToUndefined)
+  @SafeText({ allow: '-_/.', maxLength: 80 })
   transactionReference?: string;
 
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsString()
   receiptUrl?: string;
 
   @IsOptional()
-  @SafeText({ allow: '.,', maxLength: 500 })
+  @Transform(emptyToUndefined)
+  @SafeText({ allow: '.,-_/()', maxLength: 500 })
   internalNotes?: string;
 }
 
