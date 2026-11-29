@@ -219,7 +219,6 @@ function ProductCard({
               isAvailable ? "group-hover:scale-105" : ""
             }`}
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-surface-container via-surface-container/35 to-transparent" />
 
           <div className="absolute top-2.5 right-2.5 flex flex-col gap-1 items-end">
             {isAvailable ? (
