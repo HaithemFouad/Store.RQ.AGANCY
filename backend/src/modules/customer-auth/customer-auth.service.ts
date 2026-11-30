@@ -747,6 +747,7 @@ export class CustomerAuthService {
     res: Response,
   ): Promise<{ ok: true }> {
     if (!refreshToken || !this.refreshTokenModel) {
+      this.clearCustomerCookie(res);
       throw new UnauthorizedException('يرجى تسجيل الدخول للمتابعة.');
     }
     const tokenHash = createHash('sha256').update(refreshToken).digest('hex');
@@ -780,6 +781,7 @@ export class CustomerAuthService {
     }
 
     if (stored.expiresAt.getTime() <= Date.now()) {
+      await this.refreshTokenModel.deleteOne({ _id: stored._id }).exec();
       this.clearCustomerCookie(res);
       throw new UnauthorizedException('انتهت صلاحية الجلسة، يرجى تسجيل الدخول.');
     }

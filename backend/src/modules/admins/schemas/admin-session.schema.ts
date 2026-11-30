@@ -43,3 +43,7 @@ export class AdminSession {
 
 export const AdminSessionSchema = SchemaFactory.createForClass(AdminSession);
 AdminSessionSchema.index({ adminId: 1, revokedAt: 1, expiresAt: 1 });
+AdminSessionSchema.index(
+  { expiresAt: 1 },
+  { expireAfterSeconds: 0, name: 'ttl_admin_sessions_expires' },
+);

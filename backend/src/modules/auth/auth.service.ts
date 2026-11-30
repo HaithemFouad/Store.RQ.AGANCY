@@ -318,7 +318,7 @@ export class AuthService {
     }
 
     if (session.expiresAt.getTime() <= Date.now()) {
-      await this.adminsService.revokeSession(session._id);
+      await this.adminsService.deleteSession(session._id);
       throw new UnauthorizedException('انتهت صلاحية الجلسة. يرجى تسجيل الدخول مجدداً.');
     }
 

@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import type { Request } from 'express';
+import type { CookieOptions, Request, Response } from 'express';
 import { AdminsService } from '../../modules/admins/admins.service';
 import { RolesService } from '../../modules/roles/roles.service';
 import type { AuthenticatedAdminContext } from '../decorators/current-admin.decorator';
@@ -31,10 +31,30 @@ export class AdminJwtGuard implements CanActivate {
     private readonly rolesService: RolesService,
   ) {}
 
+  private clearAdminCookies(response: Response | undefined): void {
+    if (!response || typeof response.clearCookie !== 'function') return;
+    const isProd = this.configService.get<string>('nodeEnv') === 'production';
+    const secure =
+      this.configService.get<boolean>('cookies.secure') ?? isProd;
+    const sameSite =
+      this.configService.get<'lax' | 'strict' | 'none'>('cookies.sameSite') ||
+      'lax';
+    const domain = this.configService.get<string>('cookies.domain');
+    const baseOpts: CookieOptions = {
+      secure,
+      sameSite,
+      path: '/',
+      ...(domain ? { domain } : {}),
+    };
+    response.clearCookie(ADMIN_ACCESS_COOKIE, { ...baseOpts, httpOnly: true });
+    response.clearCookie(ADMIN_REFRESH_COOKIE, { ...baseOpts, httpOnly: true });
+    response.clearCookie(ADMIN_CSRF_COOKIE, { ...baseOpts, httpOnly: false });
+  }
+
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const request = context
-      .switchToHttp()
-      .getRequest<Request & { admin?: AuthenticatedAdminContext }>();
+    const http = context.switchToHttp();
+    const request = http.getRequest<Request & { admin?: AuthenticatedAdminContext }>();
+    const response = http.getResponse<Response>();
 
     const token = request.cookies?.[ADMIN_ACCESS_COOKIE] as string | undefined;
     if (!token) {
@@ -56,6 +76,7 @@ export class AdminJwtGuard implements CanActivate {
 
     const session = await this.adminsService.findActiveSessionById(payload.sid);
     if (!session || session.adminId.toString() !== payload.sub) {
+      this.clearAdminCookies(response);
       throw new UnauthorizedException('تم إبطال الجلسة أو انتهت صلاحيتها.');
     }
 

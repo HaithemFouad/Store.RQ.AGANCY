@@ -519,6 +519,7 @@ export class AdminsService {
       return null;
     }
     if (session.expiresAt.getTime() <= Date.now()) {
+      await this.deleteSession(session._id);
       return null;
     }
     return session;
@@ -544,6 +545,11 @@ export class AdminsService {
         },
       )
       .exec();
+  }
+
+  async deleteSession(sessionId: string | Types.ObjectId): Promise<void> {
+    if (!Types.ObjectId.isValid(sessionId)) return;
+    await this.sessionModel.deleteOne({ _id: sessionId }).exec();
   }
 
   async revokeSession(sessionId: string | Types.ObjectId): Promise<void> {

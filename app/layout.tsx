@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { Alexandria } from "next/font/google";
 import { RegistrationProvider } from "@/components/auth/RegistrationContext";
 import { StoreLoadingScreen } from "@/components/layout/StoreLoadingScreen";
+import { UrlMasker } from "@/components/layout/UrlMasker";
 import { QueryProvider } from "@/components/providers/QueryProvider";
 import { ActiveDepositBanner } from "@/components/wallet/ActiveDepositBanner";
 import "./globals.css";
@@ -18,6 +19,11 @@ export const metadata: Metadata = {
   title: "ركن روقان  | RQAgency",
   description:
     "كل المنتجات الرقمية في مكان واحد — أفضل الأسعار وأسرع خدمات الشحن الفوري للألعاب، بطاقات الهدايا الرقمية، والبنوك الإلكترونية المعتمدة.",
+  icons: {
+    icon: "/images/logo.png",
+    shortcut: "/images/logo.png",
+    apple: "/images/logo.png",
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -45,6 +51,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <QueryProvider>
           <RegistrationProvider>
             <Suspense fallback={null}>
+              <UrlMasker />
               <StoreLoadingScreen />
               <ActiveDepositBanner />
             </Suspense>
